@@ -1,5 +1,5 @@
 import { aggregateCandles } from './coinbase';
-import { type TimeframeId } from './timeframes';
+import { TIMEFRAME_IDS, type TimeframeId } from './timeframes';
 import { defaultWebSocketFactory, openManagedSocket } from './socket';
 import { RateLimiter, TtlCache, missingKeyError, requestJson, type Problem } from './http';
 import { keyStore, type KeyValues } from './keys';
@@ -28,8 +28,12 @@ const NEW_YORK = 'America/New_York';
 
 const TIMEFRAMES: Record<TimeframeId, string> = {
   '1m': '1Min',
+  '2m': '2Min',
+  '3m': '3Min',
   '5m': '5Min',
+  '10m': '10Min',
   '15m': '15Min',
+  '45m': '45Min',
   '1h': '1Hour',
   '4h': '4Hour',
   '1D': '1Day',
@@ -254,7 +258,7 @@ export interface AlpacaOptions {
 export class AlpacaSource implements DataSource {
   readonly id = 'alpaca';
   readonly name = 'Alpaca';
-  readonly timeframes: readonly TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W'];
+  readonly timeframes: readonly TimeframeId[] = TIMEFRAME_IDS;
   readonly markets = ['stock', 'etf'] as const;
   readonly freshness = 'live' as const;
   readonly note = 'Free plan: IEX exchange feed, so volume covers IEX trades only.';

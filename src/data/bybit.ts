@@ -1,12 +1,15 @@
-import { precisionFromIncrement, type TimeframeId } from './timeframes';
+import { TIMEFRAME_IDS, precisionFromIncrement, type TimeframeId } from './timeframes';
+import { combinePage, nativeSink, nativeTimeframe, type NativeTimeframe } from './combine';
 import { defaultWebSocketFactory, openManagedSocket } from './socket';
 import { RateLimiter, requestJson, type Problem } from './http';
 import type { Candle, DataSource, FetchCandlesOptions, FetchLike, SubscribeOptions, SymbolMeta, WebSocketFactory } from './types';
 
 /** Bybit spot market data (v5 public API). No key needed. */
 
-const INTERVALS: Record<TimeframeId, string> = {
+/** Bybit intervals Kandle uses. 2m, 10m and 45m are built from 1m, 5m and 15m bars. */
+const INTERVALS: Partial<Record<TimeframeId, string>> = {
   '1m': '1',
+  '3m': '3',
   '5m': '5',
   '15m': '15',
   '1h': '60',
@@ -14,11 +17,18 @@ const INTERVALS: Record<TimeframeId, string> = {
   '1D': 'D',
   '1W': 'W',
 };
+const NATIVE = Object.keys(INTERVALS) as TimeframeId[];
 
 export const BYBIT_MAX_LIMIT = 1000;
 
+/** The Bybit bars a timeframe is built from, and how many make one bar. */
+export function bybitNative(timeframe: TimeframeId): NativeTimeframe {
+  return nativeTimeframe(timeframe, NATIVE);
+}
+
+/** The Bybit interval requested for a timeframe (the shorter one it is built from, if any). */
 export function bybitInterval(timeframe: TimeframeId): string {
-  return INTERVALS[timeframe];
+  return INTERVALS[bybitNative(timeframe).native]!;
 }
 
 /** One row of /v5/market/kline: [start, open, high, low, close, volume, turnover], all strings. */
@@ -104,7 +114,7 @@ export interface BybitOptions {
 export class BybitSource implements DataSource {
   readonly id = 'bybit';
   readonly name = 'Bybit';
-  readonly timeframes: readonly TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W'];
+  readonly timeframes: readonly TimeframeId[] = TIMEFRAME_IDS;
   readonly markets = ['crypto'] as const;
   readonly freshness = 'live' as const;
 
@@ -140,7 +150,8 @@ export class BybitSource implements DataSource {
   }
 
   async fetchCandles(symbol: string, timeframe: TimeframeId, options: FetchCandlesOptions = {}): Promise<Candle[]> {
-    const limit = Math.max(1, Math.min(options.limit ?? 500, BYBIT_MAX_LIMIT));
+    const { factor } = bybitNative(timeframe);
+    const limit = Math.max(1, Math.min((options.limit ?? 500) * factor, BYBIT_MAX_LIMIT));
     const params = new URLSearchParams({ category: 'spot', symbol: symbol.toUpperCase(), interval: bybitInterval(timeframe), limit: String(limit) });
     // `end` is inclusive on the bar start time.
     if (options.before !== undefined) params.set('end', String(options.before - 1));
@@ -148,14 +159,16 @@ export class BybitSource implements DataSource {
     const list = json?.result?.list;
     if (!Array.isArray(list)) throw new Error('Unexpected kline payload from Bybit');
     const before = options.before;
-    return list
+    const sorted = list
       .map(parseBybitKline)
       .filter((c) => before === undefined || c.time < before)
       .sort((a, b) => a.time - b.time);
+    return factor > 1 ? combinePage(sorted, timeframe, list.length >= limit) : sorted;
   }
 
   subscribe(symbol: string, timeframe: TimeframeId, onCandle: (candle: Candle) => void, options: SubscribeOptions = {}): () => void {
     const topic = `kline.${bybitInterval(timeframe)}.${symbol.toUpperCase()}`;
+    const sink = nativeSink(timeframe, bybitNative(timeframe).factor, options.seed, onCandle);
     return openManagedSocket({
       url: this.wsUrl,
       factory: this.wsFactory,
@@ -170,7 +183,7 @@ export class BybitSource implements DataSource {
         } catch {
           return;
         }
-        for (const candle of parseBybitStream(parsed, topic)) onCandle(candle);
+        sink(parseBybitStream(parsed, topic));
       },
     });
   }

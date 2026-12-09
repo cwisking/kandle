@@ -181,7 +181,7 @@ describe('CSV storage and source', () => {
     const source = new CsvSource(() => store);
     expect(await source.listSymbols()).toEqual([{ symbol: 'DATA', base: 'Data', quote: '', name: 'Data', pricePrecision: 2, volumePrecision: 0 }]);
     expect(source.timeframesFor('DATA')).toEqual(['1D', '1W']);
-    expect(datasetTimeframes({ timeframe: '15m' })).toEqual(['15m', '1h', '4h', '1D', '1W']);
+    expect(datasetTimeframes({ timeframe: '15m' })).toEqual(['15m', '45m', '1h', '4h', '1D', '1W']);
     const latest = await source.fetchCandles('DATA', '1D', { limit: 10 });
     expect(latest.map((c) => c.time)).toEqual(Array.from({ length: 10 }, (_, i) => D0 + (20 + i) * DAY));
     const older = await source.fetchCandles('DATA', '1D', { before: latest[0].time, limit: 100 });

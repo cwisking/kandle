@@ -228,13 +228,13 @@ export class App {
   // ---------------------------------------------------------------- layout
 
   private render(): void {
-    const tfButtons = TIMEFRAMES.map((tf, i) =>
+    const tfButtons = TIMEFRAMES.map((tf) =>
       h(
         'button',
         {
           class: 'seg-btn',
           dataset: { tf: tf.id },
-          title: `${tf.label} (Alt+${i + 1})`,
+          title: tf.shortcut ? `${tf.label} (Alt+${tf.shortcut})` : tf.label,
           onclick: () => this.setTimeframe(tf.id),
         },
         tf.label,
@@ -760,7 +760,7 @@ export class App {
         }
         const digit = /^Digit([1-9])$/.exec(code);
         if (digit) {
-          const tf = TIMEFRAMES[Number(digit[1]) - 1];
+          const tf = TIMEFRAMES.find((t) => t.shortcut === Number(digit[1]));
           if (tf) {
             e.preventDefault();
             this.setTimeframe(tf.id);
@@ -819,7 +819,7 @@ export class App {
     const rows: Array<[string, string]> = [
       ['Any letter or digit', 'Search symbols'],
       ['/ or Alt+I', 'Indicators'],
-      ['Alt+1 ... Alt+7', 'Timeframes 1m to 1W'],
+      ['Alt+1 ... Alt+7', 'Timeframes 1m, 5m, 15m, 1H, 4H, 1D, 1W'],
       ...DRAWING_TOOLS.filter((t) => t.shortcut).map((t): [string, string] => [shortcutLabel(t.shortcut!), t.label]),
       ['Alt+M', 'Magnet on or off'],
       ['Alt+C', 'Next chart type'],

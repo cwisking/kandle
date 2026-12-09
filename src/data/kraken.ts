@@ -1,5 +1,6 @@
 import { aggregateCandles } from './coinbase';
-import { bucketStart, type TimeframeId } from './timeframes';
+import { TIMEFRAME_IDS, bucketStart, type TimeframeId } from './timeframes';
+import { combinePage, nativeTimeframe, type NativeTimeframe } from './combine';
 import { defaultWebSocketFactory, openManagedSocket } from './socket';
 import { RateLimiter, TtlCache, requestJson, type Problem } from './http';
 import type { Candle, DataSource, FetchCandlesOptions, FetchLike, SubscribeOptions, SymbolMeta, WebSocketFactory } from './types';
@@ -11,21 +12,30 @@ import type { Candle, DataSource, FetchCandlesOptions, FetchLike, SubscribeOptio
  * no way to page further back, so history on Kraken is shorter than on the other exchanges.
  */
 
-/** Kraken intervals in minutes. Weekly bars are built from daily ones: Kraken's start on Thursday. */
-const INTERVALS: Record<TimeframeId, number> = {
+/**
+ * Kraken intervals in minutes that Kandle uses. 2m, 3m, 10m and 45m are built from 1m, 5m and
+ * 15m bars; weekly bars from daily ones, because Kraken's weeks start on Thursday.
+ */
+const INTERVALS: Partial<Record<TimeframeId, number>> = {
   '1m': 1,
   '5m': 5,
   '15m': 15,
   '1h': 60,
   '4h': 240,
   '1D': 1440,
-  '1W': 1440,
 };
+const NATIVE = Object.keys(INTERVALS) as TimeframeId[];
 
 export const KRAKEN_MAX_BARS = 720;
 
+/** The Kraken bars a timeframe is built from, and how many make one bar. */
+export function krakenNative(timeframe: TimeframeId): NativeTimeframe {
+  return nativeTimeframe(timeframe, NATIVE);
+}
+
+/** The Kraken interval requested for a timeframe (the shorter one it is built from, if any). */
 export function krakenInterval(timeframe: TimeframeId): number {
-  return INTERVALS[timeframe];
+  return INTERVALS[krakenNative(timeframe).native]!;
 }
 
 /** Kraken still uses XBT and XDG in REST names; its v2 websocket and most people say BTC and DOGE. */
@@ -129,7 +139,7 @@ export interface KrakenOptions {
 export class KrakenSource implements DataSource {
   readonly id = 'kraken';
   readonly name = 'Kraken';
-  readonly timeframes: readonly TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W'];
+  readonly timeframes: readonly TimeframeId[] = TIMEFRAME_IDS;
   readonly markets = ['crypto'] as const;
   readonly freshness = 'live' as const;
   readonly note = 'History is limited to the latest 720 bars per timeframe.';
@@ -191,7 +201,8 @@ export class KrakenSource implements DataSource {
     const rows = result ? Object.entries(result).find(([k, v]) => k !== 'last' && Array.isArray(v))?.[1] : undefined;
     if (!Array.isArray(rows)) throw new Error('Unexpected OHLC payload from Kraken');
     let candles = rows.map(parseKrakenOhlc).sort((a, b) => a.time - b.time);
-    if (timeframe === '1W') candles = aggregateCandles(candles, '1W');
+    // All of Kraken's history comes in one response; no older page will complete the oldest bar.
+    if (krakenNative(timeframe).factor > 1) candles = combinePage(candles, timeframe, false);
     const before = options.before;
     if (before !== undefined) candles = candles.filter((c) => c.time < before);
     const limit = Math.max(1, options.limit ?? KRAKEN_MAX_BARS);
@@ -210,19 +221,21 @@ export class KrakenSource implements DataSource {
     const interval = krakenInterval(timeframe);
     let stop: (() => void) | null = null;
     let cancelled = false;
-    // Weekly bars are rebuilt from the daily bars of the current week.
-    const days = new Map<number, Candle>();
+    // Built bars (2m, 45m, 1W ...) are rebuilt from the native bars of the current bar. The
+    // subscription snapshot brings the native bars that came before the stream started.
+    const built = krakenNative(timeframe).factor > 1;
+    const natives = new Map<number, Candle>();
     const emit = (candle: Candle) => {
-      if (timeframe !== '1W') {
+      if (!built) {
         onCandle(candle);
         return;
       }
-      days.set(candle.time, candle);
-      const week = bucketStart('1W', candle.time);
-      const inWeek = [...days.values()].filter((d) => bucketStart('1W', d.time) === week).sort((a, b) => a.time - b.time);
-      for (const t of days.keys()) if (t < week) days.delete(t);
-      const [weekly] = aggregateCandles(inWeek, '1W');
-      if (weekly) onCandle(weekly);
+      natives.set(candle.time, candle);
+      const bucket = bucketStart(timeframe, candle.time);
+      const inBucket = [...natives.values()].filter((d) => bucketStart(timeframe, d.time) === bucket).sort((a, b) => a.time - b.time);
+      for (const t of natives.keys()) if (t < bucket) natives.delete(t);
+      const [bar] = aggregateCandles(inBucket, timeframe);
+      if (bar) onCandle(bar);
     };
     void this.wsSymbolFor(symbol).then((wsSymbol) => {
       if (cancelled) return;

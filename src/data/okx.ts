@@ -1,12 +1,15 @@
-import { precisionFromIncrement, type TimeframeId } from './timeframes';
+import { TIMEFRAME_IDS, precisionFromIncrement, type TimeframeId } from './timeframes';
+import { combinePage, nativeSink, nativeTimeframe, type NativeTimeframe } from './combine';
 import { defaultWebSocketFactory, openManagedSocket } from './socket';
 import { RateLimiter, requestJson, type Problem } from './http';
 import type { Candle, DataSource, FetchCandlesOptions, FetchLike, SubscribeOptions, SymbolMeta, WebSocketFactory } from './types';
 
 /** OKX spot market data (v5 public API). No key needed. */
 
-const BARS: Record<TimeframeId, string> = {
+/** OKX bars Kandle uses. 2m, 10m and 45m are built from 1m, 5m and 15m bars. */
+const BARS: Partial<Record<TimeframeId, string>> = {
   '1m': '1m',
+  '3m': '3m',
   '5m': '5m',
   '15m': '15m',
   '1h': '1H',
@@ -16,10 +19,18 @@ const BARS: Record<TimeframeId, string> = {
   '1W': '1Wutc',
 };
 
+const NATIVE = Object.keys(BARS) as TimeframeId[];
+
 export const OKX_MAX_LIMIT = 300;
 
+/** The OKX bars a timeframe is built from, and how many make one bar. */
+export function okxNative(timeframe: TimeframeId): NativeTimeframe {
+  return nativeTimeframe(timeframe, NATIVE);
+}
+
+/** The OKX bar requested for a timeframe (the shorter one it is built from, if any). */
 export function okxBar(timeframe: TimeframeId): string {
-  return BARS[timeframe];
+  return BARS[okxNative(timeframe).native]!;
 }
 
 /** One candle row: [ts, o, h, l, c, vol, volCcy, volCcyQuote, confirm], all strings. */
@@ -100,7 +111,7 @@ export interface OkxOptions {
 export class OkxSource implements DataSource {
   readonly id = 'okx';
   readonly name = 'OKX';
-  readonly timeframes: readonly TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W'];
+  readonly timeframes: readonly TimeframeId[] = TIMEFRAME_IDS;
   readonly markets = ['crypto'] as const;
   readonly freshness = 'live' as const;
 
@@ -137,7 +148,8 @@ export class OkxSource implements DataSource {
   }
 
   async fetchCandles(symbol: string, timeframe: TimeframeId, options: FetchCandlesOptions = {}): Promise<Candle[]> {
-    const limit = Math.max(1, Math.min(options.limit ?? OKX_MAX_LIMIT, OKX_MAX_LIMIT));
+    const { factor } = okxNative(timeframe);
+    const limit = Math.max(1, Math.min((options.limit ?? OKX_MAX_LIMIT) * factor, OKX_MAX_LIMIT));
     const params = new URLSearchParams({ instId: symbol.toUpperCase(), bar: okxBar(timeframe), limit: String(limit) });
     // /market/candles only keeps recent bars; older pages come from /market/history-candles.
     // In OKX terms `after` means "older than this timestamp", which is exactly `before` here.
@@ -149,15 +161,17 @@ export class OkxSource implements DataSource {
     const json = (await this.get(`${path}?${params.toString()}`)) as { data?: unknown[] };
     if (!Array.isArray(json?.data)) throw new Error('Unexpected candles payload from OKX');
     const before = options.before;
-    return json.data
+    const sorted = json.data
       .map(parseOkxCandle)
       .filter((c) => before === undefined || c.time < before)
       .sort((a, b) => a.time - b.time);
+    return factor > 1 ? combinePage(sorted, timeframe, json.data.length >= limit) : sorted;
   }
 
   subscribe(symbol: string, timeframe: TimeframeId, onCandle: (candle: Candle) => void, options: SubscribeOptions = {}): () => void {
     const channel = `candle${okxBar(timeframe)}`;
     const instId = symbol.toUpperCase();
+    const sink = nativeSink(timeframe, okxNative(timeframe).factor, options.seed, onCandle);
     return openManagedSocket({
       url: this.wsUrl,
       factory: this.wsFactory,
@@ -173,7 +187,7 @@ export class OkxSource implements DataSource {
         } catch {
           return;
         }
-        for (const candle of parseOkxStream(parsed, channel, instId)) onCandle(candle);
+        sink(parseOkxStream(parsed, channel, instId));
       },
     });
   }
