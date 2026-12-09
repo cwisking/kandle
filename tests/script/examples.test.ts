@@ -5,9 +5,9 @@ import { sanitizeLayout } from '../../src/store/layout';
 import { CANDLES, compile } from './fixtures';
 
 describe('example scripts', () => {
-  it('ships eleven indicators and four strategies', () => {
-    expect(EXAMPLES).toHaveLength(15);
-    expect(EXAMPLES.filter((ex) => compile(ex.source).isStrategy)).toHaveLength(4);
+  it('ships eleven indicators and five strategies', () => {
+    expect(EXAMPLES).toHaveLength(16);
+    expect(EXAMPLES.filter((ex) => compile(ex.source).isStrategy)).toHaveLength(5);
   });
 
   for (const ex of [...EXAMPLES, { name: 'New script', source: NEW_SCRIPT }]) {

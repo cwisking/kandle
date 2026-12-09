@@ -307,6 +307,89 @@ plot(flat ? bottom : na, "Sell stop", color.red, 1, plot.style_linebr)
 plot(mid, "Middle", color.gray)
 `,
   },
+  {
+    name: 'EMA 9 Momentum',
+    source: `//@version=6
+strategy("EMA 9 Momentum Strategy", overlay = true,
+     initial_capital = 10000,
+     default_qty_type = strategy.cash,
+     default_qty_value = 100,          // fixed $100 per trade
+     pyramiding = 0,
+     process_orders_on_close = true,   // fill on the signal candle's close
+     commission_type = strategy.commission.percent,
+     commission_value = 0.075)         // 0.075% per side = 0.15% round trip
+
+// ── Inputs ──────────────────────────────────────────────
+fastLen = input.int(9,  "Fast EMA length", minval = 1)
+slowLen = input.int(20, "Slow EMA length", minval = 1)
+src     = input.source(close, "Source")
+
+slopeLen  = input.int(5,      "Slope lookback (bars)", minval = 1, group = "Entry")
+atrLen    = input.int(14,     "ATR length", minval = 1, group = "Entry")
+potSlope  = input.float(0.8,  "Min EMA 9 slope (in ATRs)", minval = 0, step = 0.1, group = "Entry",
+     tooltip = "How sharply EMA 9 must be moving in the trade direction. Higher = fewer, stronger signals.")
+chopLen   = input.int(20,     "Chop lookback (bars)", minval = 1, group = "Entry")
+maxCross  = input.int(2,      "Max EMA 9/20 crosses in lookback", minval = 1, group = "Entry",
+     tooltip = "Skip signals if EMA 9 and EMA 20 have crossed more than this many times recently (choppy market).")
+
+macdFast  = input.int(12, "MACD fast length", minval = 1, group = "Exit")
+macdSlow  = input.int(26, "MACD slow length", minval = 1, group = "Exit")
+macdSig   = input.int(9,  "MACD signal length", minval = 1, group = "Exit")
+useMacdX  = input.bool(true, "Exit on MACD cross", group = "Exit")
+useEmaX   = input.bool(true, "Exit on close through EMA 9", group = "Exit")
+
+// ── EMAs ────────────────────────────────────────────────
+fastEma = ta.ema(src, fastLen)
+slowEma = ta.ema(src, slowLen)
+
+atr       = ta.atr(atrLen)
+fastSlope = (fastEma - fastEma[slopeLen]) / atr
+
+// ── Entry signals ───────────────────────────────────────
+// Enter as soon as a candle CLOSES through EMA 9 while EMA 9 is moving
+// sharply in that direction — no need to wait for the EMA 9/20 cross.
+emaCross   = ta.cross(fastEma, slowEma)
+crossCount = math.sum(emaCross ? 1 : 0, chopLen)
+notChoppy  = crossCount <= maxCross
+
+longCond  = close > fastEma and fastSlope >=  potSlope and notChoppy
+shortCond = close < fastEma and fastSlope <= -potSlope and notChoppy
+
+// Only the first candle of each signal counts
+goLong  = longCond  and not longCond[1]
+goShort = shortCond and not shortCond[1]
+
+// ── Exit signals ────────────────────────────────────────
+// Long exit:  MACD line crosses below its signal line, or a candle closes below EMA 9.
+// Short exit: MACD line crosses above its signal line, or a candle closes above EMA 9.
+[macdLine, signalLine, macdHist] = ta.macd(close, macdFast, macdSlow, macdSig)
+macdDown = ta.crossunder(macdLine, signalLine)
+macdUp   = ta.crossover(macdLine, signalLine)
+
+exitLong  = strategy.position_size > 0 and ((useMacdX and macdDown) or (useEmaX and close < fastEma))
+exitShort = strategy.position_size < 0 and ((useMacdX and macdUp)   or (useEmaX and close > fastEma))
+
+// ── Orders ──────────────────────────────────────────────
+// An opposite signal while in a trade closes it and reverses,
+// so only send a plain close when there is no reversal on this candle.
+if exitLong and not goShort
+    strategy.close("Long")
+if exitShort and not goLong
+    strategy.close("Short")
+
+if goLong
+    strategy.entry("Long", strategy.long)
+if goShort
+    strategy.entry("Short", strategy.short)
+
+// ── Visuals ─────────────────────────────────────────────
+plot(fastEma, "EMA 9",  color = color.new(color.teal, 0),   linewidth = 2)
+plot(slowEma, "EMA 20", color = color.new(color.orange, 0), linewidth = 2)
+
+plotshape(goLong,  "Potential long",  shape.diamond, location.belowbar, color.yellow, size = size.small, text = "Potential", textcolor = color.yellow)
+plotshape(goShort, "Potential short", shape.diamond, location.abovebar, color.yellow, size = size.small, text = "Potential", textcolor = color.yellow)
+`,
+  },
 ];
 
 /** What a new, empty script starts with. */
