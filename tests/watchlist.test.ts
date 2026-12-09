@@ -8,6 +8,11 @@ import { autoPrecision, direction, formatChange, formatPercent, formatPrice } fr
 import { DEFAULT_ITEMS, MAX_ITEMS, addItem, loadWatchlist, moveItem, removeItem, sanitizeWatchlist, saveWatchlist } from '../src/watchlist/store';
 
 const KEY = 'kandle:watchlist';
+const THREE = [
+  { source: 'binance', symbol: 'BTCUSDT' },
+  { source: 'binance', symbol: 'ETHUSDT' },
+  { source: 'binance', symbol: 'SOLUSDT' },
+];
 
 describe('watchlist store', () => {
   it('starts with BTC, ETH and SOL on Binance', () => {
@@ -53,7 +58,7 @@ describe('watchlist store', () => {
   });
 
   it('adds, removes and moves rows', () => {
-    const items = [...DEFAULT_ITEMS];
+    const items = [...THREE];
     expect(addItem(items, { source: 'binance', symbol: 'BTCUSDT' })).toBeNull();
     expect(addItem(items, { source: 'coinbase', symbol: 'BTC-USD' }, 0)![0]).toEqual({ source: 'coinbase', symbol: 'BTC-USD' });
     expect(addItem(items, { source: 'binance', symbol: 'bad symbol' })).toBeNull();
@@ -118,6 +123,8 @@ function setup(over: Partial<WatchlistDeps> = {}, sources: DataSource[] = []) {
   const binance = fakeFeed();
   const coinbase = fakeFeed();
   const storage = new MemoryStorage();
+  // A fixed list, so these tests do not change when the default watchlist does.
+  storage.setItem(KEY, JSON.stringify({ open: false, items: THREE }));
   const all = new Map<string, DataSource>([
     ['binance', { id: 'binance', name: 'Binance' } as DataSource],
     ['coinbase', { id: 'coinbase', name: 'Coinbase' } as DataSource],
