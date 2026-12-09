@@ -1,4 +1,4 @@
-import { bucketStart, getTimeframe, precisionFromIncrement, type TimeframeId } from './timeframes';
+import { TIMEFRAME_IDS, bucketStart, getTimeframe, precisionFromIncrement, type TimeframeId } from './timeframes';
 import { defaultWebSocketFactory, openManagedSocket } from './socket';
 import type {
   Candle,
@@ -16,8 +16,8 @@ export const COINBASE_MAX_BARS = 300;
 const SECOND = 1000;
 
 /**
- * Coinbase only serves 1m, 5m, 15m, 1h, 6h and 1d bars. 4h and 1W are built here
- * by aggregating 1h and 1d bars.
+ * Coinbase only serves 1m, 5m, 15m, 1h, 6h and 1d bars. 2m, 3m, 10m, 45m, 4h and 1W are built here
+ * by aggregating shorter bars.
  */
 interface Granularity {
   /** Native Coinbase granularity in seconds. */
@@ -28,8 +28,12 @@ interface Granularity {
 
 const GRANULARITY: Record<TimeframeId, Granularity> = {
   '1m': { native: 60, factor: 1 },
+  '2m': { native: 60, factor: 2 },
+  '3m': { native: 60, factor: 3 },
   '5m': { native: 300, factor: 1 },
+  '10m': { native: 300, factor: 2 },
   '15m': { native: 900, factor: 1 },
+  '45m': { native: 900, factor: 3 },
   '1h': { native: 3600, factor: 1 },
   '4h': { native: 3600, factor: 4 },
   '1D': { native: 86400, factor: 1 },
@@ -128,7 +132,7 @@ export interface CoinbaseOptions {
 export class CoinbaseSource implements DataSource {
   readonly id = 'coinbase';
   readonly name = 'Coinbase';
-  readonly timeframes: readonly TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W'];
+  readonly timeframes: readonly TimeframeId[] = TIMEFRAME_IDS;
 
   private readonly fetchFn: FetchLike;
   private readonly wsFactory: WebSocketFactory;

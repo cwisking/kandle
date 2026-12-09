@@ -329,8 +329,12 @@ plotchar(tf == timeframe.period and sym == syminfo.tickerid, "same", "x")`);
     expect(choices.map((c) => [c.value, c.label])).toEqual([
       ['', 'Chart'],
       ['1', '1m'],
+      ['2', '2m'],
+      ['3', '3m'],
       ['5', '5m'],
+      ['10', '10m'],
       ['15', '15m'],
+      ['45', '45m'],
       ['60', '1H'],
       ['240', '4H'],
       ['D', '1D'],

@@ -1,12 +1,14 @@
 import type { Candle } from './types';
 
-export type TimeframeId = '1m' | '5m' | '15m' | '1h' | '4h' | '1D' | '1W';
+export type TimeframeId = '1m' | '2m' | '3m' | '5m' | '10m' | '15m' | '45m' | '1h' | '4h' | '1D' | '1W';
 
 export interface Timeframe {
   id: TimeframeId;
   label: string;
   ms: number;
   period: { type: 'minute' | 'hour' | 'day' | 'week'; span: number };
+  /** Digit of its Alt+digit shortcut. The timeframes added later have none, so 1 to 7 keep their meaning. */
+  shortcut?: number;
 }
 
 const MINUTE = 60_000;
@@ -14,13 +16,18 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 export const TIMEFRAMES: readonly Timeframe[] = [
-  { id: '1m', label: '1m', ms: MINUTE, period: { type: 'minute', span: 1 } },
-  { id: '5m', label: '5m', ms: 5 * MINUTE, period: { type: 'minute', span: 5 } },
-  { id: '15m', label: '15m', ms: 15 * MINUTE, period: { type: 'minute', span: 15 } },
-  { id: '1h', label: '1H', ms: HOUR, period: { type: 'hour', span: 1 } },
-  { id: '4h', label: '4H', ms: 4 * HOUR, period: { type: 'hour', span: 4 } },
-  { id: '1D', label: '1D', ms: DAY, period: { type: 'day', span: 1 } },
-  { id: '1W', label: '1W', ms: 7 * DAY, period: { type: 'week', span: 1 } },
+  { id: '1m', label: '1m', ms: MINUTE, period: { type: 'minute', span: 1 }, shortcut: 1 },
+  { id: '2m', label: '2m', ms: 2 * MINUTE, period: { type: 'minute', span: 2 } },
+  { id: '3m', label: '3m', ms: 3 * MINUTE, period: { type: 'minute', span: 3 } },
+  { id: '5m', label: '5m', ms: 5 * MINUTE, period: { type: 'minute', span: 5 }, shortcut: 2 },
+  { id: '10m', label: '10m', ms: 10 * MINUTE, period: { type: 'minute', span: 10 } },
+  { id: '15m', label: '15m', ms: 15 * MINUTE, period: { type: 'minute', span: 15 }, shortcut: 3 },
+  // 45 minutes divides a day evenly, so 45m bars start at 00:00, 00:45, 01:30 ... UTC.
+  { id: '45m', label: '45m', ms: 45 * MINUTE, period: { type: 'minute', span: 45 } },
+  { id: '1h', label: '1H', ms: HOUR, period: { type: 'hour', span: 1 }, shortcut: 4 },
+  { id: '4h', label: '4H', ms: 4 * HOUR, period: { type: 'hour', span: 4 }, shortcut: 5 },
+  { id: '1D', label: '1D', ms: DAY, period: { type: 'day', span: 1 }, shortcut: 6 },
+  { id: '1W', label: '1W', ms: 7 * DAY, period: { type: 'week', span: 1 }, shortcut: 7 },
 ];
 
 export function getTimeframe(id: string): Timeframe | undefined {
@@ -93,3 +100,6 @@ export function resampleCandles(candles: readonly Candle[], timeframe: Timeframe
   }
   return out;
 }
+
+/** Every timeframe id, shortest first. */
+export const TIMEFRAME_IDS: readonly TimeframeId[] = TIMEFRAMES.map((tf) => tf.id);
