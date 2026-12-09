@@ -20,6 +20,20 @@ export const DEFAULT_ITEMS: readonly WatchItem[] = [
   { source: 'binance', symbol: 'BTCUSDT' },
   { source: 'binance', symbol: 'ETHUSDT' },
   { source: 'binance', symbol: 'SOLUSDT' },
+  { source: 'binance', symbol: 'HYPEUSDT' },
+  { source: 'binance', symbol: 'ZECUSDT' },
+  { source: 'binance', symbol: 'NEARUSDT' },
+  { source: 'binance', symbol: 'ENAUSDT' },
+  { source: 'binance', symbol: 'STRKUSDT' },
+  { source: 'binance', symbol: 'XRPUSDT' },
+  { source: 'binance', symbol: 'PUMPUSDT' },
+  // Binance has trading in LIT halted and does not list ZETA, so these two come from Bybit.
+  { source: 'bybit', symbol: 'LITUSDT' },
+  { source: 'binance', symbol: 'ADAUSDT' },
+  { source: 'binance', symbol: 'DOGEUSDT' },
+  { source: 'bybit', symbol: 'ZETAUSDT' },
+  { source: 'binance', symbol: 'TRUMPUSDT' },
+  { source: 'binance', symbol: 'AVAXUSDT' },
 ];
 
 /** Same shape the MCP tools accept: letters, digits and . _ : / - */
