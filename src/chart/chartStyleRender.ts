@@ -7,7 +7,7 @@
  */
 import { registerIndicator, type Chart, type DeepPartial, type IndicatorCreateTooltipDataSourceParams, type IndicatorDrawParams, type Styles } from 'klinecharts';
 import { HeikinAshiSeries, type ChartType, type HeikinAshiBar, type PriceScale } from './chartStyle';
-import { createPriceRange, fitPriceRangeTo } from './priceRange';
+import { fitPriceRangeTo, priceAxisCallbacks } from './priceRange';
 
 const CANDLE_PANE = 'candle_pane';
 const HEIKIN_ASHI_INDICATOR = 'KANDLE_HEIKIN_ASHI';
@@ -144,5 +144,5 @@ export function applyChartType(chart: Chart, type: ChartType): void {
 export function applyPriceScale(chart: Chart, scale: PriceScale): void {
   // The engine keeps the axis when the name is unchanged, and makes a new one, without
   // the range callback, when it changes; so the callback always comes along.
-  chart.overrideYAxis({ paneId: CANDLE_PANE, name: AXIS_NAMES[scale], createRange: createPriceRange });
+  chart.overrideYAxis({ paneId: CANDLE_PANE, name: AXIS_NAMES[scale], ...priceAxisCallbacks(chart) });
 }

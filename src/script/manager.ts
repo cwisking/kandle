@@ -5,7 +5,7 @@
 import type { Chart } from 'klinecharts';
 import { compileScript, type InputDef, type InputValue, type RequestFeeds, type ResolvedRequest, type RunResult, type ScriptEngine, type StrategyReport, type SymbolContext } from './engine';
 import type { ScriptError } from './errors';
-import { registerScriptIndicator, scriptIndicator, tradesIndicator, SCRIPT_INDICATOR } from './render';
+import { overlayPrecision, registerScriptIndicator, scriptIndicator, tradesIndicator, SCRIPT_INDICATOR } from './render';
 import { backtestSummary, type BacktestJson } from './backtestJson';
 import { MAX_SCRIPTS, MAX_SCRIPT_LENGTH, type ScriptRecord } from './persist';
 import type { StrategyConfig } from './strategy';
@@ -80,6 +80,8 @@ interface Item {
   tradesId: string | null;
   lastFullMs: number | null;
   reportedError: string | null;
+  /** Decimal places last given to a price-chart script's indicator. */
+  precision: number | null;
 }
 
 export function errorInfo(e: ScriptError): ScriptErrorInfo {
@@ -257,7 +259,7 @@ export class ScriptManager {
   }
 
   private attach(id: string, engine: ScriptEngine, indicatorId: string): Item {
-    const item: Item = { id, engine, indicatorId, tradesId: null, lastFullMs: null, reportedError: null };
+    const item: Item = { id, engine, indicatorId, tradesId: null, lastFullMs: null, reportedError: null, precision: engine.meta.overlay ? overlayPrecision(engine, this.host.symbol()) : null };
     const chart = this.host.chart();
     const create = scriptIndicator({
       id: indicatorId,
@@ -287,6 +289,7 @@ export class ScriptManager {
 
   private afterRun(item: Item, r: RunResult): void {
     if (!r.incremental) item.lastFullMs = r.ms;
+    if (item.engine.meta.overlay) this.syncPrecision(item);
     const message = r.error ? r.error.format() : null;
     if (message !== item.reportedError) {
       item.reportedError = message;
@@ -294,6 +297,19 @@ export class ScriptManager {
       this.changed(false);
     }
     if (item.engine.isStrategy) for (const fn of this.runListeners) fn(item.id);
+  }
+
+  /**
+   * A price-chart script shows values with the symbol's decimals. The indicator is made with
+   * the symbol of that moment, so after a switch (BTC to a coin priced at 0.04) it is brought
+   * up to date; otherwise its values read 0.04 and the price axis kept a 0.01 minimum.
+   */
+  private syncPrecision(item: Item): void {
+    const precision = overlayPrecision(item.engine, this.host.symbol());
+    if (item.precision === precision) return;
+    item.precision = precision;
+    // Runs inside the chart's calc, so the change waits until that has finished.
+    queueMicrotask(() => this.host.chart().overrideIndicator({ id: item.indicatorId, name: SCRIPT_INDICATOR, precision }));
   }
 
   /** Adds a script to the chart. Returns its id, or the first error. */

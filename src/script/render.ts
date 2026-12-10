@@ -47,6 +47,11 @@ export function autoPrecision(engine: ScriptEngine): number {
   return 2;
 }
 
+/** Decimal places for a price-chart script: the declared precision or the symbol's. */
+export function overlayPrecision(engine: ScriptEngine, symbol: SymbolContext): number {
+  return engine.meta.precision ?? Math.max(0, Math.round(-Math.log10(symbol.mintick)));
+}
+
 /** Everything the chart engine needs to create (or update) the indicator for a script. */
 export function scriptIndicator(opts: ScriptIndicatorOptions): Omit<IndicatorCreate, 'paneId'> {
   const { engine } = opts;
@@ -89,7 +94,7 @@ export function scriptIndicator(opts: ScriptIndicatorOptions): Omit<IndicatorCre
     shortName: engine.meta.shortTitle,
     series: overlay ? 'price' : 'normal',
     // Price-chart scripts show values like prices: the declared precision or the symbol's.
-    precision: overlay ? (engine.meta.precision ?? Math.max(0, Math.round(-Math.log10(opts.symbol().mintick)))) : autoPrecision(engine),
+    precision: overlay ? overlayPrecision(engine, opts.symbol()) : autoPrecision(engine),
     shouldOhlc: overlay,
     figures,
     calc,
