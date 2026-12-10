@@ -6,7 +6,7 @@
  * indicators that stand in for them (Heikin Ashi bars, compared symbols). Other lines may
  * run off the top or bottom.
  */
-import type { AxisCreateRangeParams, AxisRange, Chart } from 'klinecharts';
+import type { AxisCreateRangeParams, AxisRange, Chart, YAxisOverride } from 'klinecharts';
 
 export const CANDLE_PANE = 'candle_pane';
 
@@ -101,6 +101,24 @@ export function scaleRange(name: string, min: number, max: number, chart: Pick<C
     return { ...plain, realFrom, realTo, realRange: realTo - realFrom, displayFrom: realFrom, displayTo: realTo, displayRange: realTo - realFrom };
   }
   return plain;
+}
+
+/**
+ * The smallest price range the axis shows: one step of the symbol's own price precision.
+ * The engine otherwise uses the lowest precision of any indicator on the pane, so one with
+ * fewer decimals than the symbol (2 on a coin priced at 0.04) stretched a quiet stretch of
+ * bars to a 0.01 minimum and squeezed the candles into a line.
+ */
+export function priceMinSpan(chart: Pick<Chart, 'getSymbol'>): () => number {
+  return () => 10 ** -(chart.getSymbol()?.pricePrecision ?? 2);
+}
+
+/**
+ * The price axis callbacks, for every overrideYAxis on the price pane. minSpan is not in the
+ * override's type, but the engine copies it onto the axis like the rest.
+ */
+export function priceAxisCallbacks(chart: Pick<Chart, 'getSymbol'>): Pick<YAxisOverride, 'createRange'> {
+  return { createRange: createPriceRange, minSpan: priceMinSpan(chart) } as Pick<YAxisOverride, 'createRange'>;
 }
 
 /** The price axis's createRange: fit the bars, apply the scale, then the vertical pan. */

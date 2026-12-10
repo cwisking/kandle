@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AxisRange, Chart } from 'klinecharts';
-import { createPriceRange, fitPriceRangeTo, scaleRange, setPanOffset, visiblePriceExtent } from '../src/chart/priceRange';
+import { createPriceRange, fitPriceRangeTo, priceAxisCallbacks, scaleRange, setPanOffset, visiblePriceExtent } from '../src/chart/priceRange';
 
 interface FakeIndicator {
   name: string;
@@ -85,5 +85,21 @@ describe('createPriceRange', () => {
     const chart = fakeChart({ bars: [] });
     const r = createPriceRange({ chart, paneId: 'candle_pane', defaultRange });
     expect([r.from, r.to]).toEqual([0, 1]);
+  });
+});
+
+describe('priceAxisCallbacks', () => {
+  it('keeps the smallest range to one step of the symbol precision', () => {
+    // A coin at 0.04 with 5 decimals: a 0.002 range must not be stretched to 0.01.
+    let pricePrecision: number | undefined = 5;
+    const chart = { getSymbol: () => (pricePrecision === undefined ? null : { pricePrecision }) } as unknown as Chart;
+    const axis = priceAxisCallbacks(chart) as { createRange: unknown; minSpan: (precision: number) => number };
+    expect(axis.createRange).toBe(createPriceRange);
+    expect(axis.minSpan(2)).toBeCloseTo(0.00001, 12);
+    // It follows the symbol, whatever precision the engine passes in.
+    pricePrecision = 8;
+    expect(axis.minSpan(2)).toBeCloseTo(1e-8, 14);
+    pricePrecision = undefined;
+    expect(axis.minSpan(5)).toBeCloseTo(0.01, 12);
   });
 });

@@ -1,5 +1,5 @@
 import type { Chart } from 'klinecharts';
-import { CANDLE_PANE, createPriceRange, setPanOffset } from './priceRange';
+import { CANDLE_PANE, priceAxisCallbacks, setPanOffset } from './priceRange';
 
 export { shiftRange } from './priceRange';
 /** Pixels the pointer must travel before a drag counts as a vertical pan. */
@@ -29,7 +29,7 @@ export function enableVerticalPan(chart: Chart, host: HTMLElement): VerticalPan 
   let panning = false;
 
   setPanOffset(chart, 0);
-  chart.overrideYAxis({ paneId: CANDLE_PANE, createRange: createPriceRange });
+  chart.overrideYAxis({ paneId: CANDLE_PANE, ...priceAxisCallbacks(chart) });
   const refresh = (): void => {
     setPanOffset(chart, offset);
     chart.resize();
