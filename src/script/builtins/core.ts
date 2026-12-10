@@ -1,6 +1,6 @@
 /** General built-ins: math, na handling, casts, colors, strings, arrays, time and bar state. */
 import type { Runtime } from '../runtime';
-import { Color, ScriptArray, isNa, truthy, valueToString, formatNumber } from '../values';
+import { Color, ScriptArray, ScriptMap, isNa, mapKey, truthy, valueToString, formatNumber } from '../values';
 import { BuiltinError, CONSTANTS, VARIABLES, fn, num } from './registry';
 
 // ------------------------------------------------------------------ na handling and casts
@@ -18,6 +18,7 @@ fn('int', ['x'], 1, ([x]) => {
 fn('float', ['x'], 1, ([x]) => num(x));
 fn('bool', ['x'], 1, ([x]) => truthy(x));
 fn('string', ['x'], 1, ([x]) => (isNa(x) ? null : valueToString(x)));
+fn('color', ['x'], 1, ([x]) => (x instanceof Color ? x : null));
 
 // ------------------------------------------------------------------ math
 
@@ -270,6 +271,79 @@ fn('array.stdev', ['id', 'biased'], 1, ([a, biased]) => {
 });
 CONSTANTS.set('order.ascending', 'ascending');
 CONSTANTS.set('order.descending', 'descending');
+
+// ------------------------------------------------------------------ maps
+
+const asMap = (m: unknown, name: string): ScriptMap => {
+  if (m instanceof ScriptMap) return m;
+  throw new BuiltinError(`${name} needs a map, got ${isNa(m) ? 'na' : typeof m}`);
+};
+/** Largest map a script may build, like MAX_ARRAY_SIZE for arrays. */
+export const MAX_MAP_SIZE = 50_000;
+
+fn('map.new', [], 0, () => new ScriptMap());
+fn('map.size', ['id'], 1, ([m]) => asMap(m, 'map.size').entries.size);
+fn('map.get', ['id', 'key'], 2, ([m, k]) => {
+  const e = asMap(m, 'map.get').entries.get(mapKey(k));
+  return e ? e[1] : NaN;
+});
+fn('map.contains', ['id', 'key'], 2, ([m, k]) => asMap(m, 'map.contains').entries.has(mapKey(k)));
+fn(
+  'map.put',
+  ['id', 'key', 'value'],
+  3,
+  ([m, k, v]) => {
+    const x = asMap(m, 'map.put');
+    if (isNa(k)) throw new BuiltinError('map.put: the key cannot be na');
+    const key = mapKey(k);
+    const prev = x.entries.get(key);
+    if (!prev && x.entries.size >= MAX_MAP_SIZE) throw new BuiltinError(`map.put: a map can hold at most ${MAX_MAP_SIZE.toLocaleString('en-US')} entries`);
+    x.entries.set(key, [k, v]);
+    return prev ? prev[1] : NaN;
+  },
+  { mutates: true },
+);
+fn(
+  'map.remove',
+  ['id', 'key'],
+  2,
+  ([m, k]) => {
+    const x = asMap(m, 'map.remove');
+    const key = mapKey(k);
+    const prev = x.entries.get(key);
+    x.entries.delete(key);
+    return prev ? prev[1] : NaN;
+  },
+  { mutates: true },
+);
+fn(
+  'map.clear',
+  ['id'],
+  1,
+  ([m]) => {
+    asMap(m, 'map.clear').entries.clear();
+    return NaN;
+  },
+  { mutates: true },
+);
+fn(
+  'map.put_all',
+  ['id', 'id2'],
+  2,
+  ([m, m2]) => {
+    const x = asMap(m, 'map.put_all');
+    for (const [key, e] of asMap(m2, 'map.put_all').entries) x.entries.set(key, [e[0], e[1]]);
+    return NaN;
+  },
+  { mutates: true },
+);
+fn('map.keys', ['id'], 1, ([m]) => new ScriptArray([...asMap(m, 'map.keys').entries.values()].map((e) => e[0])));
+fn('map.values', ['id'], 1, ([m]) => new ScriptArray([...asMap(m, 'map.values').entries.values()].map((e) => e[1])));
+fn('map.copy', ['id'], 1, ([m]) => {
+  const out = new ScriptMap();
+  for (const [key, e] of asMap(m, 'map.copy').entries) out.entries.set(key, [e[0], e[1]]);
+  return out;
+});
 
 // ------------------------------------------------------------------ bar data and time
 

@@ -14,7 +14,7 @@ import { Frame, Runtime, SLOT_PLAIN, SLOT_VAR, SLOT_VARIP, type FrameLayout } fr
 import { MAX_REQUESTS, NEEDS_CONSTANT, SecuritySite, parseRequestSymbol, requestTimeframe, timeframeMessage, type InputArg, type InputArgs, type SecurityRequest } from './security';
 import { Broker, DEFAULT_STRATEGY, type StrategyConfig } from './strategy';
 import { COMMISSION_TYPES, QTY_TYPES } from './strategySettings';
-import { Color, PlotHandle, ScriptArray, Tuple, isNa, truthy, valuesEqual, typeName } from './values';
+import { Color, PlotHandle, ScriptArray, ScriptMap, ScriptObject, Tuple, UdtType, isNa, truthy, valuesEqual, typeName, type UdtField } from './values';
 
 export type InputType = 'int' | 'float' | 'bool' | 'string' | 'source' | 'color' | 'timeframe' | 'symbol';
 export type InputValue = number | boolean | string;
@@ -88,6 +88,8 @@ interface VarInfo {
   inline?: { expr: Expr; scope: Scope; count: number; index: number };
   /** Changed with := or += somewhere in the script. */
   reassigned?: boolean;
+  /** The user-defined type of the variable, when known at compile time. */
+  udt?: UdtType | null;
 }
 
 class Scope {
@@ -281,8 +283,21 @@ function binaryOp(op: string): (a: unknown, b: unknown) => unknown {
   throw new Error(`Unknown operator ${op}`);
 }
 
+/** Built-in type names a declaration, parameter or field may use, besides user-defined types. */
+const BUILTIN_TYPES = new Set(['int', 'float', 'bool', 'color', 'string', 'label', 'line', 'box', 'table', 'linefill', 'polyline', 'chart.point', 'array', 'matrix', 'map']);
+
+/** Namespaces whose functions can be called as methods on a value: `a.push(x)` is `array.push(a, x)`. */
+const METHOD_NAMESPACES = ['array', 'str', 'map'] as const;
+
+function methodNamespace(v: unknown): (typeof METHOD_NAMESPACES)[number] | null {
+  if (v instanceof ScriptArray) return 'array';
+  if (v instanceof ScriptMap) return 'map';
+  if (typeof v === 'string') return 'str';
+  return null;
+}
+
 function coerce(type: TypeRef | null): ((v: unknown) => unknown) | null {
-  if (!type || type.isArray) return null;
+  if (!type || type.isArray || type.map) return null;
   switch (type.name) {
     case 'int':
       return (v) => (typeof v === 'number' ? (v !== v ? NaN : Math.trunc(v)) : typeof v === 'boolean' ? (v ? 1 : 0) : v);
@@ -296,6 +311,20 @@ function coerce(type: TypeRef | null): ((v: unknown) => unknown) | null {
       return (v) => (typeof v === 'string' ? v : isNa(v) ? null : v);
   }
   return null;
+}
+
+function isNumericType(type: TypeRef): boolean {
+  return !type.isArray && !type.map && (type.name === 'int' || type.name === 'float');
+}
+
+function copyObject(v: unknown, span: Span): ScriptObject {
+  if (v instanceof ScriptObject) return new ScriptObject(v.type, v.vals.slice());
+  throw new ScriptError(`copy() needs an object of a user-defined type, got ${typeName(v)}`, span);
+}
+
+function fieldError(v: unknown, field: string, span: Span): ScriptError {
+  if (isNa(v)) return new ScriptError(`Cannot read or set '${field}': the object is na`, span);
+  return new ScriptError(`'.${field}' needs an object of a user-defined type, got ${typeName(v)}`, span);
 }
 
 /** A compiled script, ready to run on candles. One instance per chart indicator. */
@@ -323,6 +352,12 @@ export class Compiler {
   /** First use of a strategy.* function or variable, checked once the whole script is compiled. */
   private strategyUse: { name: string; span: Span } | null = null;
   private readonly functions = new Map<string, UserFunction>();
+  /** User-defined types, by name. */
+  private readonly types = new Map<string, UdtType>();
+  /** For each user-defined type, the user-defined type of each field (null for other fields). */
+  private readonly fieldTypes = new Map<UdtType, Array<UdtType | null>>();
+  /** Compiled stand-ins for synthetic expressions, such as a method receiver evaluated once. */
+  private readonly overrides = new Map<Expr, Fn>();
   private mutatesState = false;
   private fc: FnCtx = { kinds: [], history: [], stateCount: 0, global: true };
   private readonly globalCtx = this.fc;
@@ -453,6 +488,11 @@ export class Compiler {
         return this.tupleDeclaration(s);
       case 'assign':
         return this.assignment(s);
+      case 'fieldassign':
+        return this.fieldAssignment(s);
+      case 'typedecl':
+        this.defineType(s);
+        return () => NaN;
       case 'func':
         this.defineFunction(s);
         return () => NaN;
@@ -473,8 +513,11 @@ export class Compiler {
     const value = this.expr(s.value);
     const kind = s.mode === 'var' ? SLOT_VAR : s.mode === 'varip' ? SLOT_VARIP : SLOT_PLAIN;
     if (kind === SLOT_VARIP) this.mutatesState = true;
+    if (s.type) this.checkType(s.type, s.span);
+    const udt = s.type ? this.udtOf(s.type) : this.staticType(s.value);
     const count = this.scope.vars.size;
     const info = this.declare(s.name, kind, s.type, s.nameSpan);
+    info.udt = udt;
     if (kind === SLOT_PLAIN) info.inline = { expr: s.value, scope: this.scope, count, index: -1 };
     const write = this.writer(info, s.nameSpan);
     const slot = info.slot;
@@ -547,6 +590,136 @@ export class Compiler {
     this.functions.set(s.name, this.compileFunction(s));
   }
 
+  // ------------------------------------------------------------------ user-defined types
+
+  private isKnownType(name: string): boolean {
+    return BUILTIN_TYPES.has(name) || this.types.has(name);
+  }
+
+  private checkType(type: TypeRef, span: Span): void {
+    const names = type.map ? [type.map.key, type.map.value] : [type.name];
+    for (const n of names) {
+      if (!this.isKnownType(n)) throw new ScriptError(`Unknown type '${n}'`, span);
+    }
+  }
+
+  private defineType(s: Extract<Stmt, { kind: 'typedecl' }>): void {
+    if (BUILTIN_TYPES.has(s.name) || this.types.has(s.name)) throw new ScriptError(`Type '${s.name}' is already declared`, s.span);
+    const type = new UdtType(s.name, []);
+    // Registered first, so a field may refer to its own type (linked structures).
+    this.types.set(s.name, type);
+    for (const fd of s.fields) {
+      if (fd.type.name !== s.name || fd.type.isArray || fd.type.map) this.checkType(fd.type, fd.span);
+      let defaultValue: unknown = isNumericType(fd.type) ? NaN : fd.type.name === 'bool' && !fd.type.isArray ? false : null;
+      const c = coerce(fd.type);
+      if (fd.defaultValue) {
+        const v = this.requireConst(fd.defaultValue, `The default value of '${fd.name}'`);
+        defaultValue = c ? c(v) : v;
+      }
+      const field: UdtField = { name: fd.name, defaultValue, coerce: c };
+      type.index.set(fd.name, type.fields.length);
+      type.fields.push(field);
+    }
+    this.fieldTypes.set(
+      type,
+      s.fields.map((fd) => (fd.type.isArray || fd.type.map ? null : (this.types.get(fd.type.name) ?? null))),
+    );
+  }
+
+  /** `Type.new(...)` and `Type.copy(obj)`, or null when `name` is not one of them. */
+  private typeCall(name: string, args: Arg[], span: Span): Fn | null {
+    const dot = name.lastIndexOf('.');
+    if (dot < 0) return null;
+    const type = this.types.get(name.slice(0, dot));
+    if (!type) return null;
+    const op = name.slice(dot + 1);
+    if (op === 'copy') {
+      const [obj] = this.bindArgs(name, ['object'], 1, false, args, span).map((x) => (x ? this.expr(x) : null));
+      return (f) => copyObject(obj!(f), span);
+    }
+    if (op !== 'new') throw new ScriptError(`'${type.name}' has no function '${op}'; use ${type.name}.new() or ${type.name}.copy()`, span);
+    const bound = this.bindArgs(name, type.fields.map((x) => x.name), 0, false, args, span);
+    const fns = bound.map((x) => (x ? this.expr(x) : null));
+    const fields = type.fields;
+    return (f) => {
+      const vals = new Array(fields.length);
+      for (let i = 0; i < fields.length; i++) {
+        const g = fns[i];
+        const fd = fields[i];
+        if (!g) vals[i] = fd.defaultValue;
+        else vals[i] = fd.coerce ? fd.coerce(g(f)) : g(f);
+      }
+      return new ScriptObject(type, vals);
+    };
+  }
+
+  private udtOf(type: TypeRef): UdtType | null {
+    return type.isArray || type.map ? null : (this.types.get(type.name) ?? null);
+  }
+
+  /** The user-defined type an expression has, when it can be told without running it. */
+  private staticType(e: Expr): UdtType | null {
+    if (e.kind === 'ident') return this.lookup(e.name)?.udt ?? null;
+    if (e.kind === 'member') {
+      const parent = this.staticType(e.object);
+      const i = parent?.index.get(e.name);
+      if (!parent || i === undefined) return null;
+      return this.fieldTypes.get(parent)?.[i] ?? null;
+    }
+    if (e.kind === 'call' && e.callee.kind === 'member' && (e.callee.name === 'new' || e.callee.name === 'copy')) {
+      const n = this.dottedName(e.callee.object);
+      return n ? (this.types.get(n) ?? null) : null;
+    }
+    return null;
+  }
+
+  /** Throws when a field is read or set on a value whose type is known and has no such field. */
+  private checkField(object: Expr, field: string, span: Span): void {
+    const t = this.staticType(object);
+    if (t && !t.index.has(field)) throw new ScriptError(`'${t.name}' has no field '${field}'`, span);
+  }
+
+  private fieldRead(e: Extract<Expr, { kind: 'member' }>): Fn {
+    this.checkField(e.object, e.name, e.span);
+    const obj = this.expr(e.object);
+    const name = e.name;
+    let seen: UdtType | null = null;
+    let at = -1;
+    return (f) => {
+      const o = obj(f);
+      if (o instanceof ScriptObject) {
+        if (o.type !== seen) {
+          seen = o.type;
+          at = o.type.index.get(name) ?? -1;
+        }
+        if (at < 0) throw new ScriptError(`'${o.type.name}' has no field '${name}'`, e.span);
+        return o.vals[at];
+      }
+      throw fieldError(o, name, e.span);
+    };
+  }
+
+  private fieldAssignment(s: Extract<Stmt, { kind: 'fieldassign' }>): Fn {
+    this.checkField(s.object, s.field, s.fieldSpan);
+    const obj = this.expr(s.object);
+    const value = this.expr(s.value);
+    const op = s.op === ':=' ? null : binaryOp(s.op[0]);
+    const name = s.field;
+    // Objects live across bars in var variables, so a live-bar rerun must start over.
+    this.mutatesState = true;
+    return (f) => {
+      const o = obj(f);
+      if (!(o instanceof ScriptObject)) throw fieldError(o, name, s.fieldSpan);
+      const i = o.type.index.get(name);
+      if (i === undefined) throw new ScriptError(`'${o.type.name}' has no field '${name}'`, s.fieldSpan);
+      const fd = o.type.fields[i];
+      let v = value(f);
+      if (op) v = op(o.vals[i], v);
+      o.vals[i] = fd.coerce ? fd.coerce(v) : v;
+      return o.vals[i];
+    };
+  }
+
   private compileFunction(s: Extract<Stmt, { kind: 'func' }>): UserFunction {
     const savedFc = this.fc;
     const savedScope = this.scope;
@@ -559,8 +732,10 @@ export class Compiler {
     this.compilingFunction = s.name;
     try {
       const params = s.params.map((p) => {
+        if (p.type) this.checkType(p.type, p.span);
         const info = this.declare(p.name, SLOT_PLAIN, p.type, p.span);
         info.role = 'param';
+        info.udt = p.type ? this.udtOf(p.type) : null;
         let defaultValue: Fn | null = null;
         if (p.defaultValue) {
           // Defaults must be constants, so they can be evaluated in any caller.
@@ -584,6 +759,8 @@ export class Compiler {
   // ------------------------------------------------------------------ expressions
 
   private expr(e: Expr): Fn {
+    const override = this.overrides.get(e);
+    if (override) return override;
     switch (e.kind) {
       case 'num': {
         const v = e.value;
@@ -721,7 +898,7 @@ export class Compiler {
       if (builtin) throw new ScriptError(`'${name}' is a function; call it with parentheses`, e.span);
       throw this.unknown(name, e.span, false);
     }
-    throw new ScriptError(`Fields like '.${e.name}' are not supported yet`, e.span);
+    return this.fieldRead(e);
   }
 
   private noteStrategyUse(name: string, span: Span): void {
@@ -860,12 +1037,18 @@ export class Compiler {
       this.loopDepth--;
       return (f: Frame) => {
         const it = iterable(f);
-        const items = it instanceof ScriptArray ? it.items : it instanceof Tuple ? it.items : null;
-        if (!items) throw new ScriptError('for ... in needs an array', e.iterable.span);
+        let keys: unknown[] | null = null;
+        let items: unknown[] | null = it instanceof ScriptArray ? it.items : it instanceof Tuple ? it.items : null;
+        if (it instanceof ScriptMap) {
+          const entries = [...it.entries.values()];
+          keys = entries.map((x) => x[0]);
+          items = entries.map((x) => x[1]);
+        }
+        if (!items) throw new ScriptError('for ... in needs an array or a map', e.iterable.span);
         let v: unknown = NaN;
         for (let i = 0; i < items.length; i++) {
           guard();
-          indexWrite?.(f, i);
+          indexWrite?.(f, keys ? keys[i] : i);
           write(f, items[i]);
           v = body(f);
           if (rt.ctl === 1) {
@@ -911,7 +1094,9 @@ export class Compiler {
     }
     let name = callee.kind === 'na' ? 'na' : this.dottedName(callee);
     if (name === null) throw new ScriptError('This expression cannot be called', callee.span);
-    if (e.generic && name === 'array.new') name = `array.new_${e.generic}`;
+    if (e.generic && name === 'array.new' && FUNCTIONS.has(`array.new_${e.generic}`)) name = `array.new_${e.generic}`;
+    const typeCall = this.typeCall(name, e.args, e.span);
+    if (typeCall) return typeCall;
 
     // User functions shadow built-ins with the same name.
     const user = this.functions.get(name);
@@ -1076,16 +1261,37 @@ export class Compiler {
   private methodCall(object: Expr, method: string, args: Arg[], span: Span): Fn {
     const user = this.functions.get(method);
     if (user?.isMethod) return this.userCall(user, args, span, object);
-    const arrayFn = FUNCTIONS.get(`array.${method}`);
-    const strFn = FUNCTIONS.get(`str.${method}`);
-    if (!arrayFn && !strFn) throw new ScriptError(`Unknown method '${method}'`, span);
-    const withReceiver: Arg[] = [{ name: null, value: object, span: object.span }, ...args];
-    const viaArray = arrayFn ? this.builtinCall(`array.${method}`, arrayFn, withReceiver, span) : null;
-    const viaStr = strFn ? this.builtinCall(`str.${method}`, strFn, withReceiver, span) : null;
-    if (viaArray && !viaStr) return viaArray;
-    if (viaStr && !viaArray) return viaStr;
+    const candidates = METHOD_NAMESPACES.filter((ns) => FUNCTIONS.has(`${ns}.${method}`));
+    // obj.copy() on an object of a user-defined type
+    const objectCopy = method === 'copy' && args.length === 0;
+    if (candidates.length === 0 && !objectCopy) throw new ScriptError(`Unknown method '${method}'`, span);
+    if (candidates.length === 1 && !objectCopy) {
+      const name = `${candidates[0]}.${method}`;
+      return this.builtinCall(name, FUNCTIONS.get(name)!, [{ name: null, value: object, span: object.span }, ...args], span);
+    }
+    // Several built-ins share the name (array.get, map.get): evaluate the receiver once and
+    // pick by its type when the call runs.
     const recv = this.expr(object);
-    return (f) => (recv(f) instanceof ScriptArray ? viaArray!(f) : viaStr!(f));
+    const receiver: Expr = { kind: 'na', span: object.span };
+    let current: unknown = NaN;
+    this.overrides.set(receiver, () => current);
+    const withReceiver: Arg[] = [{ name: null, value: receiver, span: object.span }, ...args];
+    const compiled = new Map<string, Fn>();
+    try {
+      for (const ns of candidates) compiled.set(ns, this.builtinCall(`${ns}.${method}`, FUNCTIONS.get(`${ns}.${method}`)!, withReceiver, span));
+    } finally {
+      this.overrides.delete(receiver);
+    }
+    const fallback = compiled.values().next().value as Fn | undefined;
+    return (f) => {
+      const v = recv(f);
+      if (objectCopy && v instanceof ScriptObject) return copyObject(v, span);
+      const ns = methodNamespace(v);
+      const call = (ns && compiled.get(ns)) || fallback;
+      if (!call) throw new ScriptError(`Unknown method '${method}' for ${typeName(v)}`, span);
+      current = v;
+      return call(f);
+    };
   }
 
   // ------------------------------------------------------------------ request.security

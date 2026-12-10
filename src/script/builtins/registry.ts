@@ -68,7 +68,6 @@ export const KNOWN_UNSUPPORTED_NAMESPACES = new Set([
   'linefill',
   'polyline',
   'matrix',
-  'map',
   'chart',
   'log',
   'runtime',
