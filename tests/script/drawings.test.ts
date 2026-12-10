@@ -237,3 +237,119 @@ plot(len)`)).toBe("3:17 'A' is used here as a constant, so it cannot be changed 
 plot(1)`)).toBe(1);
   });
 });
+
+describe('chart.point, polyline, linefill and table', () => {
+  it('makes chart points with fields, := and copy()', () => {
+    expect(last(`p = chart.point.from_index(5, 10.5)
+q = p.copy()
+q.price := 20
+r = chart.point.new(na, 3, 7)
+plot(p.index + p.price + q.price + r.index)`)).toBe(38.5);
+    expect(last(`p = chart.point.now()
+plot(p.index == bar_index and p.price == close and p.time == time ? 1 : 0)`)).toBe(1);
+    expect(last(`p = chart.point.from_time(time, 4)
+plot(na(p.index) and p.time == time ? 1 : 0)`)).toBe(1);
+  });
+
+  it('checks chart.point fields at compile time', () => {
+    expect(errorOf(`p = chart.point.from_index(1, 2)
+plot(p.value)`)).toBe("3:6 'chart.point' has no field 'value'");
+  });
+
+  it('creates polylines from a copy of the points', () => {
+    const e = engineOf(`if barstate.islast
+    pts = array.new<chart.point>()
+    for i = 0 to 4
+        pts.push(chart.point.from_index(bar_index - i, close))
+    polyline.new(pts, curved = true, closed = true, line_color = color.red, fill_color = color.new(color.red, 80), line_width = 2)
+    first = pts.get(0)
+    first.price := 0`, 'indicator("t", overlay = true, max_polylines_count = 500)');
+    const d = e.drawings!;
+    expect(d.polylines.max).toBe(100);
+    const p = d.polylines.items[0];
+    expect(p.points).toHaveLength(5);
+    expect(p.points[0].price).toBe(CANDLES[n - 1].close);
+    expect(p.curved && p.closed).toBe(true);
+    expect(p.lineWidth).toBe(2);
+  });
+
+  it('fills between two lines, once per pair', () => {
+    const e = engineOf(`if barstate.islast
+    a = line.new(0, 1, 10, 2)
+    b = line.new(0, 3, 10, 4)
+    f = linefill.new(a, b, color.blue)
+    g = linefill.new(b, a, color.red)
+    g.set_color(color.green)
+    if f.get_line1() == a
+        label.new(0, 0, "same")`);
+    const d = e.drawings!;
+    expect(d.linefills.items).toHaveLength(1);
+    expect(d.linefills.items[0].color!.hex()).toBe('#4caf50');
+    expect(d.labels.items).toHaveLength(1);
+  });
+
+  it('builds tables with cells, clears and merges', () => {
+    const e = engineOf(`var t = table.new(position.bottom_left, 3, 2, bgcolor = color.black, border_width = 1)
+if barstate.islast
+    t.cell(0, 0, "A", text_color = color.white, text_halign = text.align_left)
+    table.cell(t, 2, 1, "C", bgcolor = color.red, text_size = size.large)
+    t.cell_set_text(1, 1, "B")
+    t.merge_cells(0, 0, 1, 0)
+    table.cell(t, 2, 0, "x")
+    t.clear(2, 0)
+    t.set_position(position.top_right)`);
+    const t = e.drawings!.tables.items[0];
+    expect(t.position).toBe('top_right');
+    expect(t.cells.map((c) => c?.text ?? '')).toEqual(['A', '', '', '', 'B', 'C']);
+    expect(t.cells[0]!.halign).toBe('left');
+    expect(t.cells[5]!.size).toBe('large');
+    expect(t.merges).toEqual([{ column: 0, row: 0, endColumn: 1, endRow: 0 }]);
+  });
+
+  it('reports cells outside the table', () => {
+    expect(errorOf(`t = table.new(position.top_right, 2, 2)
+t.cell(2, 0, "x")`)).toMatch(/^3:1 table\.cell: column 2 is out of range \(the table has 2 columns\)/);
+  });
+
+  it('deletes and lists the new kinds, and dispatches shared method names', () => {
+    expect(last(`if barstate.islast
+    t = table.new(position.top_right, 1, 1)
+    p = polyline.new(array.from(chart.point.from_index(0, 1), chart.point.from_index(1, 2)))
+    a = line.new(0, 1, 1, 1)
+    f = linefill.new(a, line.new(0, 2, 1, 2), color.red)
+    items = array.new<polyline>()
+    items.push(p)
+    for x in items
+        x.delete()
+    f.delete()
+    t.delete()
+plot(polyline.all.size() + linefill.all.size() * 10 + table.all.size() * 100 + line.all.size() * 1000)`)).toBe(2000);
+  });
+
+  it('draws polylines, linefills and tables', () => {
+    const e = engineOf(`if barstate.islast
+    a = line.new(bar_index - 5, low, bar_index, low)
+    b = line.new(bar_index - 5, high, bar_index, high)
+    linefill.new(a, b, color.new(color.blue, 80))
+    polyline.new(array.from(chart.point.from_index(bar_index - 3, low), chart.point.from_index(bar_index - 2, high), chart.point.from_index(bar_index - 1, low)), closed = true, fill_color = color.red)
+    t = table.new(position.top_right, 2, 1, bgcolor = color.black)
+    t.cell(0, 0, "Key", text_color = color.white)
+    t.cell(1, 0, "Value", text_color = color.white)`);
+    const calls: string[] = [];
+    const ctx = new Proxy(
+      {},
+      {
+        get: (_t, prop) => (prop === 'measureText' ? (s: string) => ({ width: s.length * 6 }) : (...args: unknown[]) => calls.push(`${String(prop)}(${args.map((a) => (typeof a === 'number' ? Math.round(a) : a)).join(',')})`)),
+        set: () => true,
+      },
+    ) as unknown as CanvasRenderingContext2D;
+    const b = e.bars;
+    drawDrawings({ ctx, x: (i) => i * 5, y: (v) => 1000 - v, from: 0, to: n - 1, width: n * 5, height: 1000, time: b.time, high: b.high, low: b.low, count: n, overlay: true }, e.drawings!);
+    expect(calls.filter((c) => c === 'fill()').length).toBeGreaterThanOrEqual(2);
+    // The polyline starts at its first point, bar_index - 3 on the last bar.
+    expect(calls).toContain(`moveTo(${(n - 4) * 5},${Math.round(1000 - b.low[n - 4])})`);
+    // Table: "Key" is 3 * 6 + 12 = 30 wide, "Value" 42, so it starts 6 + 72 from the right edge.
+    expect(calls).toContain(`fillRect(${n * 5 - 78},6,72,${Math.round(15 + 6)})`);
+    expect(calls.filter((c) => c.startsWith('fillText(')).map((c) => c.split(',')[0])).toEqual(['fillText(Key', 'fillText(Value']);
+  });
+});

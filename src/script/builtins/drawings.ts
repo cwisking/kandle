@@ -1,7 +1,28 @@
 /** line.*, label.* and box.*: drawing objects a script creates, changes and deletes. */
-import { Drawings, LABEL_STYLES, ScriptBox, ScriptLabel, ScriptLine, type DrawLineStyle, type Extend, type LabelStyle, type TextAlign, type XLoc, type YLoc } from '../drawings';
+import {
+  CHART_POINT,
+  Drawings,
+  LABEL_STYLES,
+  MAX_POLYLINE_POINTS,
+  MAX_TABLE_CELLS,
+  ScriptBox,
+  ScriptLabel,
+  ScriptLine,
+  ScriptLinefill,
+  ScriptPolyline,
+  ScriptTable,
+  TABLE_POSITIONS,
+  type DrawLineStyle,
+  type Extend,
+  type LabelStyle,
+  type PolyPoint,
+  type TableCell,
+  type TextAlign,
+  type XLoc,
+  type YLoc,
+} from '../drawings';
 import type { Runtime } from '../runtime';
-import { Color, ScriptArray, isNa, valueToString } from '../values';
+import { Color, ScriptArray, ScriptObject, isNa, valueToString } from '../values';
 import { BuiltinError, VARIABLES, fn, num } from './registry';
 
 const BLUE = Color.fromHex('#2962ff')!;
@@ -248,9 +269,12 @@ const POOLS = {
   line: { cls: ScriptLine, pool: (d: Drawings) => d.lines },
   label: { cls: ScriptLabel, pool: (d: Drawings) => d.labels },
   box: { cls: ScriptBox, pool: (d: Drawings) => d.boxes },
+  polyline: { cls: ScriptPolyline, pool: (d: Drawings) => d.polylines },
+  linefill: { cls: ScriptLinefill, pool: (d: Drawings) => d.linefills },
+  table: { cls: ScriptTable, pool: (d: Drawings) => d.tables },
 } as const;
 
-for (const kind of ['line', 'label', 'box'] as const) {
+for (const kind of ['line', 'label', 'box', 'polyline', 'linefill', 'table'] as const) {
   const { cls, pool } = POOLS[kind];
   type T = InstanceType<typeof cls>;
   fn(
@@ -264,19 +288,200 @@ for (const kind of ['line', 'label', 'box'] as const) {
     },
     { mutates: true },
   );
-  fn(
-    `${kind}.copy`,
-    ['id'],
-    1,
-    ([id], _s, rt) => {
-      const obj = handle(id, cls as abstract new (...a: never[]) => T, kind, `${kind}.copy`);
-      if (!obj) return null;
-      const copy = Object.assign(Object.create(Object.getPrototypeOf(obj)), obj, { deleted: false }) as T;
-      return (pool(store(rt, `${kind}.copy`)) as { add(o: T): T }).add(copy);
-    },
-    { mutates: true },
-  );
+  // Polylines, linefills and tables have no copy().
+  if (kind === 'line' || kind === 'label' || kind === 'box') {
+    fn(
+      `${kind}.copy`,
+      ['id'],
+      1,
+      ([id], _s, rt) => {
+        const obj = handle(id, cls as abstract new (...a: never[]) => T, kind, `${kind}.copy`);
+        if (!obj) return null;
+        const copy = Object.assign(Object.create(Object.getPrototypeOf(obj)), obj, { deleted: false }) as T;
+        return (pool(store(rt, `${kind}.copy`)) as { add(o: T): T }).add(copy);
+      },
+      { mutates: true },
+    );
+  }
   VARIABLES.set(`${kind}.all`, (rt) => new ScriptArray(rt.drawings ? [...pool(rt.drawings).items] : []));
   // line(na), label(x): casts to the handle type.
   fn(kind, ['x'], 1, ([x]) => (x instanceof cls ? x : null));
 }
+
+// ------------------------------------------------------------------ chart.point
+
+const point = (time: unknown, index: unknown, price: unknown) => new ScriptObject(CHART_POINT, [time, index, price].map((v, i) => CHART_POINT.fields[i].coerce!(v)));
+fn('chart.point.from_index', ['index', 'price'], 2, ([index, price]) => point(NaN, index, price));
+fn('chart.point.from_time', ['time', 'price'], 2, ([time, price]) => point(time, NaN, price));
+fn('chart.point.now', ['price'], 0, ([price], _s, rt) => point(rt.time[rt.bar], rt.bar, price === undefined ? rt.close[rt.bar] : price));
+
+// ------------------------------------------------------------------ polyline
+
+fn(
+  'polyline.new',
+  ['points', 'curved', 'closed', 'xloc', 'line_color', 'fill_color', 'line_style', 'line_width', 'force_overlay'],
+  1,
+  ([points, curved, closed, xloc, lineColor, fillColor, lineStyle, lineWidth], _s, rt) => {
+    const n = 'polyline.new';
+    const d = store(rt, n);
+    if (!(points instanceof ScriptArray)) throw new BuiltinError(`${n} needs an array of chart.point`);
+    if (points.items.length > MAX_POLYLINE_POINTS) throw new BuiltinError(`${n}: a polyline can have at most ${MAX_POLYLINE_POINTS} points`);
+    // The polyline keeps a copy: changing the points later does not move it.
+    const pts: PolyPoint[] = [];
+    for (const p of points.items) {
+      if (isNa(p)) continue;
+      if (!(p instanceof ScriptObject) || p.type !== CHART_POINT) throw new BuiltinError(`${n} needs an array of chart.point`);
+      pts.push({ time: p.vals[0] as number, index: p.vals[1] as number, price: p.vals[2] as number });
+    }
+    return d.polylines.add(
+      new ScriptPolyline(pts, curved === true, closed === true, choice(xloc, XLOCS, 'bar_index', n, 'xloc'), colorArg(lineColor, BLUE), colorArg(fillColor, null), choice(lineStyle, LINE_STYLES, 'solid', n, 'line_style'), Math.max(1, numArg(lineWidth, 1))),
+    );
+  },
+  { mutates: true },
+);
+
+// ------------------------------------------------------------------ linefill
+
+fn(
+  'linefill.new',
+  ['line1', 'line2', 'color'],
+  3,
+  ([a, b, color], _s, rt) => {
+    const n = 'linefill.new';
+    const d = store(rt, n);
+    const l1 = handle(a, ScriptLine, 'line', n);
+    const l2 = handle(b, ScriptLine, 'line', n);
+    if (!l1 || !l2) return null;
+    // One linefill per pair of lines: a second call replaces the first.
+    for (const f of d.linefills.items) {
+      if ((f.line1 === l1 && f.line2 === l2) || (f.line1 === l2 && f.line2 === l1)) {
+        f.color = colorArg(color, null);
+        return f;
+      }
+    }
+    return d.linefills.add(new ScriptLinefill(l1, l2, colorArg(color, null)));
+  },
+  { mutates: true },
+);
+setter('linefill', ScriptLinefill, 'set_color', ['color'], (o, [c]) => void (o.color = colorArg(c, null)));
+getter('linefill', ScriptLinefill, 'get_line1', (o) => o.line1);
+getter('linefill', ScriptLinefill, 'get_line2', (o) => o.line2);
+
+// ------------------------------------------------------------------ table
+
+function index(v: unknown, size: number, what: string, name: string): number {
+  const i = num(v);
+  if (!(i >= 0 && i < size)) throw new BuiltinError(`${name}: ${what} ${valueToString(v)} is out of range (the table has ${size} ${what}s)`);
+  return Math.floor(i);
+}
+
+fn(
+  'table.new',
+  ['position', 'columns', 'rows', 'bgcolor', 'frame_color', 'frame_width', 'border_color', 'border_width', 'force_overlay'],
+  3,
+  ([position, columns, rows, bgcolor, frameColor, frameWidth, borderColor, borderWidth], _s, rt) => {
+    const n = 'table.new';
+    const d = store(rt, n);
+    const cols = Math.floor(num(columns));
+    const rws = Math.floor(num(rows));
+    if (!(cols >= 1) || !(rws >= 1)) throw new BuiltinError(`${n} needs at least one column and one row`);
+    if (cols * rws > MAX_TABLE_CELLS) throw new BuiltinError(`${n}: a table can have at most ${MAX_TABLE_CELLS} cells`);
+    return d.tables.add(
+      new ScriptTable(choice(position, TABLE_POSITIONS, 'top_right', n, 'position'), cols, rws, colorArg(bgcolor, null), colorArg(frameColor, null), Math.max(0, numArg(frameWidth, 0)), colorArg(borderColor, null), Math.max(0, numArg(borderWidth, 0))),
+    );
+  },
+  { mutates: true },
+);
+
+const CELL_PARAMS = ['text', 'width', 'height', 'text_color', 'text_halign', 'text_valign', 'text_size', 'bgcolor', 'tooltip', 'text_font_family', 'text_formatting'];
+fn(
+  'table.cell',
+  ['table_id', 'column', 'row', ...CELL_PARAMS],
+  3,
+  ([id, column, row, text, width, height, textColor, halign, valign, size, bgcolor, tooltip]) => {
+    const n = 'table.cell';
+    const t = handle(id, ScriptTable, 'table', n);
+    if (!t) return NaN;
+    const c = index(column, t.columns, 'column', n);
+    const r = index(row, t.rows, 'row', n);
+    t.cells[r * t.columns + c] = {
+      text: textArg(text),
+      width: Math.max(0, numArg(width, 0) || 0),
+      height: Math.max(0, numArg(height, 0) || 0),
+      textColor: colorArg(textColor, BLACK),
+      halign: choice(halign, H_ALIGNS, 'center', n, 'text_halign'),
+      valign: choice(valign, V_ALIGNS, 'center', n, 'text_valign'),
+      size: sizeArg(size, 'normal', n),
+      bgColor: colorArg(bgcolor, null),
+      tooltip: textArg(tooltip),
+    };
+    return NaN;
+  },
+  { mutates: true },
+);
+
+/** table.cell_set_x(table_id, column, row, value): changes one property of a cell that exists. */
+function cellSetter(prop: string, param: string, apply: (cell: TableCell, v: unknown, name: string) => void): void {
+  const name = `table.cell_set_${prop}`;
+  fn(
+    name,
+    ['table_id', 'column', 'row', param],
+    4,
+    ([id, column, row, v]) => {
+      const t = handle(id, ScriptTable, 'table', name);
+      if (!t) return NaN;
+      const at = index(row, t.rows, 'row', name) * t.columns + index(column, t.columns, 'column', name);
+      const cell = (t.cells[at] ??= { text: '', width: 0, height: 0, textColor: BLACK, halign: 'center', valign: 'center', size: 'normal', bgColor: null, tooltip: '' });
+      apply(cell, v, name);
+      return NaN;
+    },
+    { mutates: true },
+  );
+}
+cellSetter('text', 'text', (c, v) => void (c.text = textArg(v)));
+cellSetter('text_color', 'text_color', (c, v) => void (c.textColor = colorArg(v, null)));
+cellSetter('bgcolor', 'bgcolor', (c, v) => void (c.bgColor = colorArg(v, null)));
+cellSetter('text_size', 'text_size', (c, v, n) => void (c.size = sizeArg(v, c.size, n)));
+cellSetter('text_halign', 'text_halign', (c, v, n) => void (c.halign = choice(v, H_ALIGNS, c.halign, n, 'text_halign')));
+cellSetter('text_valign', 'text_valign', (c, v, n) => void (c.valign = choice(v, V_ALIGNS, c.valign, n, 'text_valign')));
+cellSetter('width', 'width', (c, v) => void (c.width = Math.max(0, num(v) || 0)));
+cellSetter('height', 'height', (c, v) => void (c.height = Math.max(0, num(v) || 0)));
+cellSetter('tooltip', 'tooltip', (c, v) => void (c.tooltip = textArg(v)));
+cellSetter('text_font_family', 'text_font_family', () => {});
+cellSetter('text_formatting', 'text_formatting', () => {});
+
+/** Calls `apply` with the table and the cell range (start_column, start_row) to (end_column, end_row). */
+function rangeFn(name: string, required: number, apply: (t: ScriptTable, c0: number, r0: number, c1: number, r1: number) => void): void {
+  fn(
+    name,
+    ['table_id', 'start_column', 'start_row', 'end_column', 'end_row'],
+    required,
+    ([id, sc, sr, ec, er]) => {
+      const t = handle(id, ScriptTable, 'table', name);
+      if (!t) return NaN;
+      const c0 = index(sc, t.columns, 'column', name);
+      const r0 = index(sr, t.rows, 'row', name);
+      const c1 = ec === undefined || isNa(ec) ? c0 : index(ec, t.columns, 'column', name);
+      const r1 = er === undefined || isNa(er) ? r0 : index(er, t.rows, 'row', name);
+      apply(t, Math.min(c0, c1), Math.min(r0, r1), Math.max(c0, c1), Math.max(r0, r1));
+      return NaN;
+    },
+    { mutates: true },
+  );
+}
+rangeFn('table.clear', 3, (t, c0, r0, c1, r1) => {
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) t.cells[r * t.columns + c] = null;
+  t.merges = t.merges.filter((m) => m.column > c1 || m.endColumn < c0 || m.row > r1 || m.endRow < r0);
+});
+rangeFn('table.merge_cells', 5, (t, c0, r0, c1, r1) => {
+  t.merges = t.merges.filter((m) => m.column > c1 || m.endColumn < c0 || m.row > r1 || m.endRow < r0);
+  t.merges.push({ column: c0, row: r0, endColumn: c1, endRow: r1 });
+});
+
+const T = (prop: string, params: string[], apply: (o: ScriptTable, a: unknown[], name: string) => void) => setter('table', ScriptTable, prop, params, apply);
+T('set_position', ['position'], (o, [p], n) => void (o.position = choice(p, TABLE_POSITIONS, o.position, n, 'position')));
+T('set_bgcolor', ['bgcolor'], (o, [c]) => void (o.bgColor = colorArg(c, null)));
+T('set_frame_color', ['frame_color'], (o, [c]) => void (o.frameColor = colorArg(c, null)));
+T('set_frame_width', ['frame_width'], (o, [w]) => void (o.frameWidth = Math.max(0, num(w) || 0)));
+T('set_border_color', ['border_color'], (o, [c]) => void (o.borderColor = colorArg(c, null)));
+T('set_border_width', ['border_width'], (o, [w]) => void (o.borderWidth = Math.max(0, num(w) || 0)));

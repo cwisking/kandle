@@ -5,7 +5,7 @@
  * keeps at most its max_*_count; creating one more deletes the oldest, like the original.
  */
 import { CONSTANTS } from './builtins/registry';
-import type { Color } from './values';
+import { UdtType, type Color } from './values';
 
 export type XLoc = 'bar_index' | 'bar_time';
 export type YLoc = 'price' | 'abovebar' | 'belowbar';
@@ -93,12 +93,97 @@ export class ScriptBox {
   ) {}
 }
 
-export type Drawing = ScriptLine | ScriptLabel | ScriptBox;
-export type DrawingKind = 'line' | 'label' | 'box';
+const intOrNa = (v: unknown): number => (typeof v === 'number' && v === v ? Math.trunc(v) : NaN);
+const numOrNa = (v: unknown): number => (typeof v === 'number' ? v : NaN);
+
+/** chart.point: an ordinary object with time, index and price fields, so p.price and p.copy() work. */
+export const CHART_POINT = new UdtType('chart.point', [
+  { name: 'time', defaultValue: NaN, coerce: intOrNa },
+  { name: 'index', defaultValue: NaN, coerce: intOrNa },
+  { name: 'price', defaultValue: NaN, coerce: numOrNa },
+]);
+
+/** A point of a polyline, copied when the polyline is made. */
+export interface PolyPoint {
+  time: number;
+  index: number;
+  price: number;
+}
+
+export class ScriptPolyline {
+  deleted = false;
+  constructor(
+    public points: PolyPoint[],
+    public curved: boolean,
+    public closed: boolean,
+    public xloc: XLoc,
+    public lineColor: Color | null,
+    public fillColor: Color | null,
+    public lineStyle: DrawLineStyle,
+    public lineWidth: number,
+  ) {}
+}
+
+/** Fills the space between two lines; drawn only while both lines exist. */
+export class ScriptLinefill {
+  deleted = false;
+  constructor(
+    public line1: ScriptLine,
+    public line2: ScriptLine,
+    public color: Color | null,
+  ) {}
+}
+
+export type TablePosition = 'top_left' | 'top_center' | 'top_right' | 'middle_left' | 'middle_center' | 'middle_right' | 'bottom_left' | 'bottom_center' | 'bottom_right';
+export const TABLE_POSITIONS: readonly TablePosition[] = ['top_left', 'top_center', 'top_right', 'middle_left', 'middle_center', 'middle_right', 'bottom_left', 'bottom_center', 'bottom_right'];
+
+export interface TableCell {
+  text: string;
+  /** Percent of the pane width or height; 0 fits the text. */
+  width: number;
+  height: number;
+  textColor: Color | null;
+  halign: TextAlign;
+  valign: TextAlign;
+  size: string | number;
+  bgColor: Color | null;
+  tooltip: string;
+}
+
+export class ScriptTable {
+  deleted = false;
+  /** Cells by row * columns + column; null when empty. */
+  cells: Array<TableCell | null>;
+  /** Merged ranges: the first cell spans to (endColumn, endRow). */
+  merges: Array<{ column: number; row: number; endColumn: number; endRow: number }> = [];
+  constructor(
+    public position: TablePosition,
+    public columns: number,
+    public rows: number,
+    public bgColor: Color | null,
+    public frameColor: Color | null,
+    public frameWidth: number,
+    public borderColor: Color | null,
+    public borderWidth: number,
+  ) {
+    this.cells = new Array<TableCell | null>(columns * rows).fill(null);
+  }
+}
+
+export type Drawing = ScriptLine | ScriptLabel | ScriptBox | ScriptPolyline | ScriptLinefill | ScriptTable;
+export type DrawingKind = 'line' | 'label' | 'box' | 'polyline' | 'linefill' | 'table';
 
 /** Default and largest number of objects of one kind a script keeps. */
 export const DEFAULT_MAX_DRAWINGS = 50;
 export const MAX_DRAWINGS = 500;
+export const MAX_POLYLINES = 100;
+/** Linefills and tables have no count setting; these keep a runaway script in check. */
+export const MAX_LINEFILLS = 500;
+export const MAX_TABLES = 50;
+/** Points one polyline may have, like the original. */
+export const MAX_POLYLINE_POINTS = 10_000;
+/** Cells one table may have. */
+export const MAX_TABLE_CELLS = 10_000;
 
 /** The live objects of one kind, oldest first. */
 class Pool<T extends Drawing> {
@@ -131,6 +216,9 @@ export class Drawings {
   readonly lines = new Pool<ScriptLine>(DEFAULT_MAX_DRAWINGS);
   readonly labels = new Pool<ScriptLabel>(DEFAULT_MAX_DRAWINGS);
   readonly boxes = new Pool<ScriptBox>(DEFAULT_MAX_DRAWINGS);
+  readonly polylines = new Pool<ScriptPolyline>(DEFAULT_MAX_DRAWINGS);
+  readonly linefills = new Pool<ScriptLinefill>(MAX_LINEFILLS);
+  readonly tables = new Pool<ScriptTable>(MAX_TABLES);
   /** Set once the script calls any drawing function, so the renderer can skip the rest. */
   used = false;
 
@@ -138,13 +226,17 @@ export class Drawings {
     this.lines.clear();
     this.labels.clear();
     this.boxes.clear();
+    this.polylines.clear();
+    this.linefills.clear();
+    this.tables.clear();
   }
 
   get count(): number {
-    return this.lines.items.length + this.labels.items.length + this.boxes.items.length;
+    return this.lines.items.length + this.labels.items.length + this.boxes.items.length + this.polylines.items.length + this.linefills.items.length + this.tables.items.length;
   }
 }
 
+for (const p of TABLE_POSITIONS) CONSTANTS.set(`position.${p}`, p);
 for (const x of ['bar_index', 'bar_time']) CONSTANTS.set(`xloc.${x}`, x);
 for (const y of ['price', 'abovebar', 'belowbar']) CONSTANTS.set(`yloc.${y}`, y);
 for (const e of ['none', 'left', 'right', 'both']) CONSTANTS.set(`extend.${e}`, e);

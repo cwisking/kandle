@@ -8,7 +8,7 @@ import { BuiltinError, CONSTANTS, FUNCTIONS, KNOWN_UNSUPPORTED_NAMESPACES, VARIA
 import './builtins/core';
 import './builtins/ta';
 import './builtins/drawings';
-import { DEFAULT_MAX_DRAWINGS, Drawings, MAX_DRAWINGS, ScriptBox, ScriptLabel, ScriptLine } from './drawings';
+import { CHART_POINT, DEFAULT_MAX_DRAWINGS, Drawings, MAX_DRAWINGS, MAX_POLYLINES, ScriptBox, ScriptLabel, ScriptLine, ScriptLinefill, ScriptPolyline, ScriptTable } from './drawings';
 import { RISK_CHECKS } from './builtins/strategy';
 import { BudgetError, ScriptError, type Span } from './errors';
 import { PLOT_PALETTE, SHAPE_SIZES, emptyOutputs, type BarColorOutput, type FillOutput, type HlineOutput, type Outputs, type PlotOutput, type ShapeOutput } from './outputs';
@@ -289,7 +289,7 @@ function binaryOp(op: string): (a: unknown, b: unknown) => unknown {
 const BUILTIN_TYPES = new Set(['int', 'float', 'bool', 'color', 'string', 'label', 'line', 'box', 'table', 'linefill', 'polyline', 'chart.point', 'array', 'matrix', 'map']);
 
 /** Namespaces whose functions can be called as methods on a value: `a.push(x)` is `array.push(a, x)`. */
-const METHOD_NAMESPACES = ['array', 'str', 'map', 'line', 'label', 'box'] as const;
+const METHOD_NAMESPACES = ['array', 'str', 'map', 'line', 'label', 'box', 'polyline', 'linefill', 'table'] as const;
 
 function methodNamespace(v: unknown): (typeof METHOD_NAMESPACES)[number] | null {
   if (v instanceof ScriptArray) return 'array';
@@ -297,6 +297,9 @@ function methodNamespace(v: unknown): (typeof METHOD_NAMESPACES)[number] | null 
   if (v instanceof ScriptLine) return 'line';
   if (v instanceof ScriptLabel) return 'label';
   if (v instanceof ScriptBox) return 'box';
+  if (v instanceof ScriptPolyline) return 'polyline';
+  if (v instanceof ScriptLinefill) return 'linefill';
+  if (v instanceof ScriptTable) return 'table';
   if (typeof v === 'string') return 'str';
   return null;
 }
@@ -384,6 +387,8 @@ export class Compiler {
   constructor() {
     this.rt = this.mainRt;
     this.mainRt.drawings = new Drawings();
+    // chart.point is built in, but works like a user-defined type: fields, := and copy().
+    this.types.set('chart.point', CHART_POINT);
   }
 
   compile(program: Program): CompiledScript {
@@ -648,6 +653,7 @@ export class Compiler {
       const [obj] = this.bindArgs(name, ['object'], 1, false, args, span).map((x) => (x ? this.expr(x) : null));
       return (f) => copyObject(obj!(f), span);
     }
+    if (op !== 'new' && FUNCTIONS.has(name)) return null;
     if (op !== 'new') throw new ScriptError(`'${type.name}' has no function '${op}'; use ${type.name}.new() or ${type.name}.copy()`, span);
     const bound = this.bindArgs(name, type.fields.map((x) => x.name), 0, false, args, span);
     const fns = bound.map((x) => (x ? this.expr(x) : null));
@@ -681,6 +687,7 @@ export class Compiler {
       const n = this.dottedName(e.callee.object);
       return n ? (this.types.get(n) ?? null) : null;
     }
+    if (e.kind === 'call' && this.dottedName(e.callee)?.startsWith('chart.point.')) return CHART_POINT;
     return null;
   }
 
@@ -1290,7 +1297,16 @@ export class Compiler {
     const withReceiver: Arg[] = [{ name: null, value: receiver, span: object.span }, ...args];
     const compiled = new Map<string, Fn>();
     try {
-      for (const ns of candidates) compiled.set(ns, this.builtinCall(`${ns}.${method}`, FUNCTIONS.get(`${ns}.${method}`)!, withReceiver, span));
+      // A candidate whose arguments do not fit (array.clear(a) for t.clear(0, 0)) is left out.
+      let firstError: unknown = null;
+      for (const ns of candidates) {
+        try {
+          compiled.set(ns, this.builtinCall(`${ns}.${method}`, FUNCTIONS.get(`${ns}.${method}`)!, withReceiver, span));
+        } catch (err) {
+          firstError ??= err;
+        }
+      }
+      if (compiled.size === 0 && firstError) throw firstError;
     } finally {
       this.overrides.delete(receiver);
     }
@@ -1600,10 +1616,11 @@ export class Compiler {
     this.meta.format = typeof format === 'string' ? format : null;
     this.meta.precision = typeof precision === 'number' && precision >= 0 ? Math.min(10, Math.floor(precision)) : null;
     const drawings = this.mainRt.drawings!;
-    for (const [param, pool] of [['max_lines_count', drawings.lines], ['max_labels_count', drawings.labels], ['max_boxes_count', drawings.boxes]] as const) {
+    for (const [param, pool] of [['max_lines_count', drawings.lines], ['max_labels_count', drawings.labels], ['max_boxes_count', drawings.boxes], ['max_polylines_count', drawings.polylines]] as const) {
       const e = b[params.indexOf(param)];
       const v = e ? this.requireConst(e, param) : DEFAULT_MAX_DRAWINGS;
-      pool.max = typeof v === 'number' && v >= 1 ? Math.min(MAX_DRAWINGS, Math.floor(v)) : DEFAULT_MAX_DRAWINGS;
+      const most = param === 'max_polylines_count' ? MAX_POLYLINES : MAX_DRAWINGS;
+      pool.max = typeof v === 'number' && v >= 1 ? Math.min(most, Math.floor(v)) : DEFAULT_MAX_DRAWINGS;
     }
     if (kind === 'strategy') {
       const config = this.strategyConfig(b, params);
