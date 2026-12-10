@@ -121,10 +121,14 @@ export const DRAWING_OVERLAYS: Record<string, string> = {
   fib: 'fibRetracement',
   text: 'textNote',
   price_range: 'priceRange',
+  long_position: 'longPosition',
+  short_position: 'shortPosition',
 };
 
 const OVERLAY_TYPES: Record<string, string> = Object.fromEntries(Object.entries(DRAWING_OVERLAYS).map(([k, v]) => [v, k]));
 const ONE_POINT = new Set(['horizontal_line', 'horizontal_ray', 'vertical_line', 'text']);
+/** Entry, target and stop. Target and stop share the right edge, so the stop's time is optional. */
+const POSITIONS = new Set(['long_position', 'short_position']);
 const DRAWINGS_GROUP = 'drawings';
 const MAX_BARS = 5000;
 
@@ -280,6 +284,20 @@ function snapTime(bars: readonly KLineData[], time: number): number {
   if (time < bars[0].timestamp || time > last.timestamp) return time;
   const i = indexAtTime(bars, time);
   return i >= 0 ? bars[i].timestamp : time;
+}
+
+/** A long needs its target above the entry and its stop below; a short the other way round. */
+function checkPosition(type: string, [entry, target, stop]: DrawingPoint[]): void {
+  if (target.timestamp <= entry.timestamp) throw new Error(`The target of a ${type} needs a later time than the entry; it sets the right edge`);
+  const long = type === 'long_position';
+  const ok = long ? target.value > entry.value && stop.value < entry.value : target.value < entry.value && stop.value > entry.value;
+  if (!ok) {
+    throw new Error(
+      long
+        ? 'A long_position needs its target above the entry and its stop below it'
+        : 'A short_position needs its target below the entry and its stop above it',
+    );
+  }
 }
 
 const settleDefault = () => new Promise<void>((r) => setTimeout(r, 60));
@@ -559,13 +577,18 @@ export function createHandlers(env: HostEnv): Record<BridgeMethod, Handler> {
       if (!Array.isArray(rawPoints) || rawPoints.length === 0) throw new Error('points must be a non-empty list');
       const bars = pane.chart().getDataList();
       const lastTime = bars[bars.length - 1]?.timestamp;
-      const need = ONE_POINT.has(type) ? 1 : 2;
-      if (rawPoints.length < need) throw new Error(`${type} needs ${need} points`);
+      const position = POSITIONS.has(type);
+      const need = ONE_POINT.has(type) ? 1 : position ? 3 : 2;
+      if (rawPoints.length < need) {
+        throw new Error(position ? `${type} needs 3 points: entry, target and stop` : `${type} needs ${need} points`);
+      }
       const points: DrawingPoint[] = rawPoints.slice(0, need).map((p: unknown, i: number) => {
         const r = (p ?? {}) as Record<string, unknown>;
         const price = num(r, 'price');
         if (price === undefined) throw new Error(`Point ${i + 1} needs a price`);
         let time = num(r, 'time');
+        // A position's stop shares the target's right edge.
+        if (position && i === 2) time = num((rawPoints[1] ?? {}) as Record<string, unknown>, 'time');
         if (time === undefined) {
           if (type !== 'horizontal_line' && type !== 'horizontal_ray') throw new Error(`Point ${i + 1} needs a time`);
           if (lastTime === undefined) throw new Error('The chart has no data yet');
@@ -573,6 +596,7 @@ export function createHandlers(env: HostEnv): Record<BridgeMethod, Handler> {
         }
         return { timestamp: snapTime(bars, time), value: price };
       });
+      if (position) checkPosition(type, points);
       const text = str(params, 'text');
       if (type === 'text' && !text) throw new Error('Text notes need text');
       const id = env.draw(overlay, points, type === 'text' ? text : undefined);

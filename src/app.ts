@@ -7,6 +7,8 @@ import { CHART_TYPE_LABELS, nextChartType, parseChartStyleChange, type ChartStyl
 import { applyChartType, applyPriceScale, registerChartTypes } from './chart/chartStyleRender';
 import { compactLegend, NARROW_CHART } from './chart/compactLegend';
 import { enableVerticalPan, type VerticalPan } from './chart/verticalPan';
+import { COUNTDOWN_TEXT, enableCandleCountdown } from './chart/countdown';
+import { defaultPositionPoints, positionSide } from './chart/position';
 import { SOURCES, cachedSymbols, getSource, loadSymbols } from './data/sources';
 import { SeriesFeeds } from './data/feeds';
 import { CSV_SOURCE_ID, csvStore } from './data/csv';
@@ -62,7 +64,7 @@ export function chartStyles(theme: Theme): DeepPartial<Styles> {
         downWickColor: DOWN,
         noChangeWickColor: text,
       },
-      priceMark: { last: { upColor: UP, downColor: DOWN } },
+      priceMark: { last: { upColor: UP, downColor: DOWN, extendTexts: [COUNTDOWN_TEXT] } },
     },
     xAxis: { axisLine: { color: axisLine }, tickText: { color: text }, tickLine: { color: axisLine } },
     yAxis: { axisLine: { color: axisLine }, tickText: { color: text }, tickLine: { color: axisLine } },
@@ -182,6 +184,7 @@ export class App {
     this.chart = chart;
     this.chart.setStyles(chartStyles(this.layout.theme));
     this.chart.setOffsetRightDistance(60);
+    enableCandleCountdown(this.chart);
     applyChartType(this.chart, this.chartStyle().type);
     applyPriceScale(this.chart, this.chartStyle().scale);
     this.vpan = enableVerticalPan(this.chart, this.el.chart);
@@ -548,6 +551,12 @@ export class App {
         return;
       }
       this.chart.overrideOverlay({ id: overlay.id, extendData: { text } });
+    }
+    // A position is placed with one click; give it a default target and stop.
+    const side = positionSide(overlay.name);
+    if (side && overlay.points.length < 3 && overlay.points[0]) {
+      const points = defaultPositionPoints(this.chart, side, overlay.points[0], overlay.paneId);
+      if (points) this.chart.overrideOverlay({ id: overlay.id, points });
     }
     this.saveDrawings();
   }

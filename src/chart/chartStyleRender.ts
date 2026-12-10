@@ -7,6 +7,7 @@
  */
 import { registerIndicator, type Chart, type DeepPartial, type IndicatorCreateTooltipDataSourceParams, type IndicatorDrawParams, type Styles } from 'klinecharts';
 import { HeikinAshiSeries, type ChartType, type HeikinAshiBar, type PriceScale } from './chartStyle';
+import { createPriceRange, fitPriceRangeTo } from './priceRange';
 
 const CANDLE_PANE = 'candle_pane';
 const HEIKIN_ASHI_INDICATOR = 'KANDLE_HEIKIN_ASHI';
@@ -66,6 +67,7 @@ let registered = false;
 export function registerChartTypes(): void {
   if (registered) return;
   registered = true;
+  fitPriceRangeTo(HEIKIN_ASHI_INDICATOR);
   registerIndicator<HeikinAshiBar>({
     name: HEIKIN_ASHI_INDICATOR,
     shortName: 'Heikin Ashi',
@@ -135,9 +137,12 @@ export function applyChartType(chart: Chart, type: ChartType): void {
   if (type !== 'heikin_ashi' && ha) chart.removeIndicator({ name: HEIKIN_ASHI_INDICATOR });
 }
 
-/** Switches the price pane's axis between normal, logarithmic and percent. */
+/**
+ * Switches the price pane's axis between normal, logarithmic and percent. The axis fits
+ * the visible bars rather than every indicator line; see priceRange.ts.
+ */
 export function applyPriceScale(chart: Chart, scale: PriceScale): void {
-  const name = AXIS_NAMES[scale];
-  if (chart.getYAxes({ paneId: CANDLE_PANE })[0]?.name === name) return;
-  chart.overrideYAxis({ paneId: CANDLE_PANE, name });
+  // The engine keeps the axis when the name is unchanged, and makes a new one, without
+  // the range callback, when it changes; so the callback always comes along.
+  chart.overrideYAxis({ paneId: CANDLE_PANE, name: AXIS_NAMES[scale], createRange: createPriceRange });
 }

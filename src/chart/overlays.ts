@@ -1,4 +1,5 @@
 import { registerOverlay, type OverlayFigure } from 'klinecharts';
+import { LONG_POSITION, SHORT_POSITION, registerPositionOverlays } from './position';
 
 export interface DrawingTool {
   /** Chart engine overlay name. */
@@ -23,6 +24,8 @@ export const DRAWING_TOOLS: readonly DrawingTool[] = [
   { overlay: 'rectangle', label: 'Rectangle', shortcut: 'KeyB', icon: svg('<rect x="4" y="6" width="16" height="12" rx="1"/>') },
   { overlay: 'fibRetracement', label: 'Fibonacci retracement', shortcut: 'KeyF', icon: svg('<path d="M3 5h18M3 10h18M3 14h18M3 19h18" stroke-dasharray="2 2"/><path d="M5 19 19 5"/>') },
   { overlay: 'priceRange', label: 'Price range', shortcut: 'KeyP', icon: svg('<path d="M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4"/><path d="M4 4h16M4 20h16" opacity=".5"/>') },
+  { overlay: LONG_POSITION, label: 'Long position', icon: svg('<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 13h16"/><path d="M4 4h16v9H4z" fill="currentColor" opacity=".25" stroke="none"/><path d="M12 11V6M9.5 8.5 12 6l2.5 2.5"/>') },
+  { overlay: SHORT_POSITION, label: 'Short position', icon: svg('<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 11h16"/><path d="M4 11h16v9H4z" fill="currentColor" opacity=".25" stroke="none"/><path d="M12 13v5M9.5 15.5 12 18l2.5-2.5"/>') },
   { overlay: 'textNote', label: 'Text note', shortcut: 'KeyN', icon: svg('<path d="M6 6h12M12 6v13M9 19h6"/>') },
   { overlay: 'priceLine', label: 'Price label', icon: svg('<path d="M3 14h12"/><path d="M15 10h6v8h-6z"/>') },
 ];
@@ -61,6 +64,7 @@ let registered = false;
 export function registerCustomOverlays(): void {
   if (registered) return;
   registered = true;
+  registerPositionOverlays();
 
   registerOverlay({
     name: 'rectangle',
@@ -221,4 +225,72 @@ export function registerCustomOverlays(): void {
       ];
     },
   });
+
+  // Trend lines and rays replace the engine's own, coloured by their slope.
+  registerOverlay({
+    name: 'segment',
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: ({ coordinates }): OverlayFigure[] => {
+      if (coordinates.length < 2) return [];
+      return [{ type: 'line', attrs: { coordinates: [coordinates[0], coordinates[1]] }, styles: trendStyles(coordinates[0], coordinates[1]) }];
+    },
+  });
+
+  registerOverlay({
+    name: 'rayLine',
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: ({ coordinates, bounding }): OverlayFigure[] => {
+      if (coordinates.length < 2) return [];
+      const [a, b] = coordinates;
+      return [{ type: 'line', attrs: { coordinates: [a, rayEnd(a, b, bounding)] }, styles: trendStyles(a, b) }];
+    },
+  });
+}
+
+// ---------------------------------------------------------------- slope colours
+
+const TREND_UP = '#22ab94';
+const TREND_DOWN = '#f23645';
+/** Lines within this many degrees of level count as flat and keep the default blue. */
+export const FLAT_TOLERANCE_DEG = 1;
+
+export type Trend = 'up' | 'down' | 'flat';
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+/**
+ * Which way a line slopes as drawn on screen, read from left to right. Pixel y grows
+ * downwards, so a left point higher on screen than the right one is a down trend.
+ * Vertical lines have no trend.
+ */
+export function trendOf(a: Point, b: Point, toleranceDeg = FLAT_TOLERANCE_DEG): Trend {
+  const [left, right] = a.x <= b.x ? [a, b] : [b, a];
+  const dx = right.x - left.x;
+  const rise = left.y - right.y;
+  if (dx === 0) return 'flat';
+  const angle = (Math.atan2(Math.abs(rise), dx) * 180) / Math.PI;
+  if (angle <= toleranceDeg) return 'flat';
+  return rise > 0 ? 'up' : 'down';
+}
+
+/** Line colour for a slope; flat lines keep the theme's overlay colour. */
+function trendStyles(a: Point, b: Point): { color: string } | undefined {
+  const trend = trendOf(a, b);
+  return trend === 'up' ? { color: TREND_UP } : trend === 'down' ? { color: TREND_DOWN } : undefined;
+}
+
+/** Where a ray from a through b leaves the pane, as the engine's own ray draws it. */
+function rayEnd(a: Point, b: Point, bounding: { width: number; height: number }): Point {
+  if (a.x === b.x) return { x: a.x, y: a.y < b.y ? bounding.height : a.y > b.y ? 0 : a.y };
+  const x = a.x > b.x ? 0 : bounding.width;
+  return { x, y: a.y + ((b.y - a.y) * (x - a.x)) / (b.x - a.x) };
 }

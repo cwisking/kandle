@@ -247,6 +247,36 @@ describe('bridge handlers', () => {
     expect(line.id).toBe('ov1');
   });
 
+  it('draws long and short positions from entry, target and stop', async () => {
+    const { handlers, env } = setup();
+    const long = await call(handlers, 'draw', {
+      type: 'long_position',
+      points: [{ time: T0 + 10 * H, price: 100 }, { time: T0 + 30 * H, price: 120 }, { price: 90 }],
+    });
+    // The stop takes the target's right edge.
+    expect(env.draw).toHaveBeenLastCalledWith(
+      'longPosition',
+      [{ timestamp: T0 + 10 * H, value: 100 }, { timestamp: T0 + 30 * H, value: 120 }, { timestamp: T0 + 30 * H, value: 90 }],
+      undefined,
+    );
+    expect(long.points).toHaveLength(3);
+    // A right edge past the last bar is kept, not snapped back.
+    await call(handlers, 'draw', { type: 'short_position', points: [{ time: T0 + 40 * H, price: 140 }, { time: T0 + 70 * H, price: 120 }, { time: T0, price: 150 }] });
+    expect(env.draw).toHaveBeenLastCalledWith(
+      'shortPosition',
+      [{ timestamp: T0 + 40 * H, value: 140 }, { timestamp: T0 + 70 * H, value: 120 }, { timestamp: T0 + 70 * H, value: 150 }],
+      undefined,
+    );
+    const state = await call(handlers, 'get_chart_state');
+    expect(state.drawings.map((d: { type: string }) => d.type)).toEqual(['long_position', 'short_position']);
+
+    const at = (price: number, time?: number) => ({ price, ...(time !== undefined ? { time } : {}) });
+    await expect(call(handlers, 'draw', { type: 'long_position', points: [at(100, T0), at(120, T0 + H)] })).rejects.toThrow(/entry, target and stop/);
+    await expect(call(handlers, 'draw', { type: 'long_position', points: [at(100, T0), at(90, T0 + H), at(120)] })).rejects.toThrow(/target above the entry/);
+    await expect(call(handlers, 'draw', { type: 'short_position', points: [at(100, T0), at(120, T0 + H), at(90)] })).rejects.toThrow(/target below the entry/);
+    await expect(call(handlers, 'draw', { type: 'long_position', points: [at(100, T0 + H), at(120, T0), at(90)] })).rejects.toThrow(/later time/);
+  });
+
   it('gives the agent only a little drawing text, marked as untrusted', async () => {
     const { handlers, main } = setup();
     expect((await call(handlers, 'get_chart_state')).untrusted_text).toBeUndefined();

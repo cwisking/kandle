@@ -1,6 +1,7 @@
-import type { AxisRange, Chart } from 'klinecharts';
+import type { Chart } from 'klinecharts';
+import { CANDLE_PANE, createPriceRange, setPanOffset } from './priceRange';
 
-const CANDLE_PANE = 'candle_pane';
+export { shiftRange } from './priceRange';
 /** Pixels the pointer must travel before a drag counts as a vertical pan. */
 const THRESHOLD = 3;
 
@@ -12,22 +13,6 @@ export interface VerticalPan {
   /** Tell the pan that a drawing is being dragged so it stays out of the way. */
   setOverlayBusy(busy: boolean): void;
   dispose(): void;
-}
-
-/** Shift a range by a fraction of its own size. */
-export function shiftRange(range: AxisRange, fraction: number): AxisRange {
-  if (!fraction) return range;
-  const d = range.range * fraction;
-  const r = range.realRange * fraction;
-  return {
-    ...range,
-    from: range.from + d,
-    to: range.to + d,
-    realFrom: range.realFrom + r,
-    realTo: range.realTo + r,
-    displayFrom: range.displayFrom + d,
-    displayTo: range.displayTo + d,
-  };
 }
 
 /**
@@ -43,11 +28,12 @@ export function enableVerticalPan(chart: Chart, host: HTMLElement): VerticalPan 
   let active = false;
   let panning = false;
 
-  chart.overrideYAxis({
-    paneId: CANDLE_PANE,
-    createRange: ({ defaultRange }) => shiftRange(defaultRange, offset),
-  });
-  const refresh = (): void => chart.resize();
+  setPanOffset(chart, 0);
+  chart.overrideYAxis({ paneId: CANDLE_PANE, createRange: createPriceRange });
+  const refresh = (): void => {
+    setPanOffset(chart, offset);
+    chart.resize();
+  };
 
   const inBox = (e: MouseEvent, part: 'main' | 'yAxis'): boolean => {
     const box = chart.getSize(CANDLE_PANE, part);
