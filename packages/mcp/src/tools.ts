@@ -21,6 +21,8 @@ export const DRAWING_TYPES = [
   'fib',
   'text',
   'price_range',
+  'long_position',
+  'short_position',
 ] as const;
 
 /** Data source ids, matching SOURCES in src/data/sources.ts. */
@@ -120,7 +122,7 @@ export const schemas = {
       .array(point)
       .min(1)
       .max(3)
-      .describe('Anchor points. Horizontal line, horizontal ray, vertical line and text take 1 point; the others take 2.'),
+      .describe('Anchor points. Horizontal line, horizontal ray, vertical line and text take 1 point; long and short positions take 3 (entry, target, stop); the others take 2.'),
     text: z.string().max(280).optional().describe('Label for text notes'),
   }),
   remove_drawing: z.object({ id: z.string().min(1).max(80).describe('Drawing id from get_chart_state or draw') }),
@@ -291,7 +293,7 @@ export const TOOLS: readonly ToolDef[] = [
     name: 'draw',
     title: 'Draw',
     description:
-      'Draws on the main chart by price and time: trend_line, horizontal_line, horizontal_ray, vertical_line, ray, extended_line, rectangle, fib (retracement from the first point to the second), text (a note at a point) or price_range. Returns the drawing id.',
+      'Draws on the main chart by price and time: trend_line, horizontal_line, horizontal_ray, vertical_line, ray, extended_line, rectangle, fib (retracement from the first point to the second), text (a note at a point), price_range, or long_position and short_position (points: entry, target, stop; the entry time is the left edge and the target time the right edge, which the stop shares, so its time can be left out. A long needs the target above the entry and the stop below, a short the reverse; the chart shows the reward to risk ratio). Returns the drawing id.',
     method: 'draw',
   },
   { name: 'remove_drawing', title: 'Remove drawing', description: 'Removes one drawing by id.', method: 'remove_drawing', destructive: true },
@@ -399,6 +401,7 @@ export function normalizeTimeframe(value: string): (typeof TIMEFRAMES)[number] {
 }
 
 const ONE_POINT: ReadonlySet<string> = new Set(['horizontal_line', 'horizontal_ray', 'vertical_line', 'text']);
+const POSITIONS: ReadonlySet<string> = new Set(['long_position', 'short_position']);
 
 /**
  * Converts validated arguments into bridge parameters: times become milliseconds,
@@ -424,9 +427,12 @@ export function prepareArgs(name: ToolName, args: Record<string, unknown>): Reco
         price: p.price,
         ...(p.time !== undefined ? { time: parseTime(p.time) } : {}),
       }));
-      const need = ONE_POINT.has(type) ? 1 : 2;
-      if (points.length < need) throw new Error(`${type} needs ${need} point${need > 1 ? 's' : ''}`);
-      if (need === 2 && points.slice(0, 2).some((p) => p.time === undefined)) throw new Error(`${type} needs a time on both points`);
+      const position = POSITIONS.has(type);
+      const need = ONE_POINT.has(type) ? 1 : position ? 3 : 2;
+      if (points.length < need) throw new Error(position ? `${type} needs 3 points: entry, target and stop` : `${type} needs ${need} point${need > 1 ? 's' : ''}`);
+      if (need >= 2 && points.slice(0, 2).some((p) => p.time === undefined)) {
+        throw new Error(position ? `${type} needs a time on the entry and the target` : `${type} needs a time on both points`);
+      }
       if ((type === 'vertical_line' || type === 'text') && points[0].time === undefined) throw new Error(`${type} needs a time`);
       if (type === 'text' && !out.text) throw new Error('text drawings need text');
       out.points = points.slice(0, need);

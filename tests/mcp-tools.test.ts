@@ -150,6 +150,9 @@ describe('argument preparation', () => {
     expect(() => prepareArgs('draw', { type: 'trend_line', points: [{ price: 1 }] })).toThrow(/needs 2 points/);
     expect(() => prepareArgs('draw', { type: 'trend_line', points: [{ price: 1, time: 1 }, { price: 2 }] })).toThrow(/time on both/);
     expect(() => prepareArgs('draw', { type: 'text', points: [{ price: 1, time: 1 }] })).toThrow(/need text/);
+    expect(() => prepareArgs('draw', { type: 'long_position', points: [{ price: 1, time: 1 }, { price: 2, time: 2 }] })).toThrow(/entry, target and stop/);
+    expect(() => prepareArgs('draw', { type: 'short_position', points: [{ price: 2, time: 1 }, { price: 1 }, { price: 3 }] })).toThrow(/entry and the target/);
+    expect(prepareArgs('draw', { type: 'long_position', points: [{ price: 1, time: 1 }, { price: 2, time: 2 }, { price: 0.5 }] }).points).toHaveLength(3);
     expect(() => prepareArgs('set_alert', { type: 'price' })).toThrow(/need a level/);
     expect(() => prepareArgs('set_alert', { type: 'drawing' })).toThrow(/drawing_id/);
     expect(() => prepareArgs('set_alert', { type: 'indicator', level: 1 })).toThrow(/indicator_id/);

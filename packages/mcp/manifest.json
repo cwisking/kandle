@@ -70,7 +70,7 @@
     },
     {
       "name": "draw",
-      "description": "Draws on the main chart by price and time: trend_line, horizontal_line, horizontal_ray, vertical_line, ray, extended_line, rectangle, fib (retracement from the first point to the second), text (a note at a point) or price_range. Returns the drawing id."
+      "description": "Draws on the main chart by price and time: trend_line, horizontal_line, horizontal_ray, vertical_line, ray, extended_line, rectangle, fib (retracement from the first point to the second), text (a note at a point), price_range, or long_position and short_position (points: entry, target, stop; the entry time is the left edge and the target time the right edge, which the stop shares, so its time can be left out. A long needs the target above the entry and the stop below, a short the reverse; the chart shows the reward to risk ratio). Returns the drawing id."
     },
     {
       "name": "remove_drawing",
