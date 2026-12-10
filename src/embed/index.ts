@@ -7,6 +7,7 @@
  */
 import { init, type Chart, type Crosshair, type DeepPartial, type Styles } from 'klinecharts';
 import { chartStyles } from '../app';
+import { enableCandleCountdown } from '../chart/countdown';
 import { APP } from '../config';
 import { applyChartType, applyPriceScale, registerChartTypes } from '../chart/chartStyleRender';
 import { getIndicatorDef, registerCustomIndicators } from '../chart/indicators';
@@ -90,6 +91,7 @@ async function mountPane(cell: HTMLElement, spec: EmbedPane, hooks: PaneHooks): 
   setTheme(hooks.theme);
   applyPriceScale(chart, spec.style.scale);
   chart.setOffsetRightDistance(compact ? 24 : 60);
+  enableCandleCountdown(chart);
 
   const meta = await lookupMeta(spec);
   chart.setSymbol({ ticker: spec.symbol, pricePrecision: meta?.pricePrecision ?? 2, volumePrecision: meta?.volumePrecision ?? 4 });

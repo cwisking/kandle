@@ -2,6 +2,7 @@ import { dispose, init, type Chart, type DeepPartial, type Styles } from 'klinec
 import { DEFAULT_CHART_STYLE, type ChartStyle } from '../chart/chartStyle';
 import { applyChartType, applyPriceScale } from '../chart/chartStyleRender';
 import { enableVerticalPan, type VerticalPan } from '../chart/verticalPan';
+import { enableCandleCountdown } from '../chart/countdown';
 import { INDICATORS, getIndicatorDef } from '../chart/indicators';
 import { createDataLoader } from '../chart/loader';
 import { cachedSymbols, getSource } from '../data/sources';
@@ -166,6 +167,7 @@ export class SecondaryPane implements PaneHandle {
     applyPriceScale(chart, this.chartStyle().scale);
     this.vpan = enableVerticalPan(chart, this.chartEl);
     chart.setOffsetRightDistance(40);
+    enableCandleCountdown(chart);
     this.meta = await this.lookupMeta(this.config.source, this.config.symbol);
     if (this.disposed) return;
     chart.setSymbol(this.symbolInfo());
