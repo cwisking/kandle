@@ -221,4 +221,72 @@ export function registerCustomOverlays(): void {
       ];
     },
   });
+
+  // Trend lines and rays replace the engine's own, coloured by their slope.
+  registerOverlay({
+    name: 'segment',
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: ({ coordinates }): OverlayFigure[] => {
+      if (coordinates.length < 2) return [];
+      return [{ type: 'line', attrs: { coordinates: [coordinates[0], coordinates[1]] }, styles: trendStyles(coordinates[0], coordinates[1]) }];
+    },
+  });
+
+  registerOverlay({
+    name: 'rayLine',
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: ({ coordinates, bounding }): OverlayFigure[] => {
+      if (coordinates.length < 2) return [];
+      const [a, b] = coordinates;
+      return [{ type: 'line', attrs: { coordinates: [a, rayEnd(a, b, bounding)] }, styles: trendStyles(a, b) }];
+    },
+  });
+}
+
+// ---------------------------------------------------------------- slope colours
+
+const TREND_UP = '#22ab94';
+const TREND_DOWN = '#f23645';
+/** Lines within this many degrees of level count as flat and keep the default blue. */
+export const FLAT_TOLERANCE_DEG = 1;
+
+export type Trend = 'up' | 'down' | 'flat';
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+/**
+ * Which way a line slopes as drawn on screen, read from left to right. Pixel y grows
+ * downwards, so a left point higher on screen than the right one is a down trend.
+ * Vertical lines have no trend.
+ */
+export function trendOf(a: Point, b: Point, toleranceDeg = FLAT_TOLERANCE_DEG): Trend {
+  const [left, right] = a.x <= b.x ? [a, b] : [b, a];
+  const dx = right.x - left.x;
+  const rise = left.y - right.y;
+  if (dx === 0) return 'flat';
+  const angle = (Math.atan2(Math.abs(rise), dx) * 180) / Math.PI;
+  if (angle <= toleranceDeg) return 'flat';
+  return rise > 0 ? 'up' : 'down';
+}
+
+/** Line colour for a slope; flat lines keep the theme's overlay colour. */
+function trendStyles(a: Point, b: Point): { color: string } | undefined {
+  const trend = trendOf(a, b);
+  return trend === 'up' ? { color: TREND_UP } : trend === 'down' ? { color: TREND_DOWN } : undefined;
+}
+
+/** Where a ray from a through b leaves the pane, as the engine's own ray draws it. */
+function rayEnd(a: Point, b: Point, bounding: { width: number; height: number }): Point {
+  if (a.x === b.x) return { x: a.x, y: a.y < b.y ? bounding.height : a.y > b.y ? 0 : a.y };
+  const x = a.x > b.x ? 0 : bounding.width;
+  return { x, y: a.y + ((b.y - a.y) * (x - a.x)) / (b.x - a.x) };
 }
