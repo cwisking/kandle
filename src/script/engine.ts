@@ -1,4 +1,5 @@
 import { Compiler, SOURCE_SERIES, type CompiledScript, type InputDef, type InputValue, type ScriptMeta } from './compiler';
+import type { Drawings } from './drawings';
 import { BudgetError, ScriptError } from './errors';
 import type { Outputs } from './outputs';
 import { parse } from './parser';
@@ -142,6 +143,11 @@ export class ScriptEngine {
   /** Bar data of the last run (open, high, low, close arrays by bar index). */
   get bars(): Pick<Runtime, 'open' | 'high' | 'low' | 'close' | 'time'> {
     return this.compiled.rt;
+  }
+
+  /** line, label and box objects alive after the last run. */
+  get drawings(): Drawings | null {
+    return this.compiled.rt.drawings;
   }
 
   /** What the last run spent of its operation and time budget. */
@@ -398,6 +404,7 @@ export class ScriptEngine {
     for (const f of o.fills) f.colors.length = 0;
     for (const c of [...o.backgrounds, ...o.barColors]) c.colors.length = 0;
     rt.strategy?.reset(rt.symbol.mintick);
+    rt.drawings?.reset();
     this.root = this.compiled.newRootFrame();
   }
 }

@@ -6,6 +6,7 @@
  * again (a live update of the last candle) overwrites that bar's values instead of
  * stacking on top of them.
  */
+import type { Drawings } from './drawings';
 import type { Broker } from './strategy';
 
 export interface Candle {
@@ -152,6 +153,8 @@ export class Runtime {
   realtime = false;
   /** Order and position state of a strategy script; null for indicators. */
   strategy: Broker | null = null;
+  /** line, label and box objects; null inside request.security, which cannot draw. */
+  drawings: Drawings | null = null;
   /** Guards against runaway loops: iterations allowed per bar. */
   loopLimit = LOOP_LIMIT;
   loopCount = 0;

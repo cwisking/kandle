@@ -7,6 +7,8 @@ import type { Arg, Expr, Program, Stmt, TypeRef } from './ast';
 import { BuiltinError, CONSTANTS, FUNCTIONS, KNOWN_UNSUPPORTED_NAMESPACES, VARIABLES, num, type BuiltinFunction } from './builtins/registry';
 import './builtins/core';
 import './builtins/ta';
+import './builtins/drawings';
+import { DEFAULT_MAX_DRAWINGS, Drawings, MAX_DRAWINGS, ScriptBox, ScriptLabel, ScriptLine } from './drawings';
 import { RISK_CHECKS } from './builtins/strategy';
 import { BudgetError, ScriptError, type Span } from './errors';
 import { PLOT_PALETTE, SHAPE_SIZES, emptyOutputs, type BarColorOutput, type FillOutput, type HlineOutput, type Outputs, type PlotOutput, type ShapeOutput } from './outputs';
@@ -225,7 +227,7 @@ const STRATEGY_PARAMS = [
   'behind_chart',
 ];
 
-const UNSUPPORTED_CALLS = new Set(['plotcandle', 'plotbar', 'plotarrow', 'study', 'library', 'max_bars_back', 'alert', 'runtime.error']);
+const UNSUPPORTED_CALLS = new Set(['plotcandle', 'plotbar', 'plotarrow', 'study', 'library', 'max_bars_back', 'runtime.error']);
 
 const cssOf = (v: unknown): string | null => (v instanceof Color ? v.css() : null);
 
@@ -287,11 +289,14 @@ function binaryOp(op: string): (a: unknown, b: unknown) => unknown {
 const BUILTIN_TYPES = new Set(['int', 'float', 'bool', 'color', 'string', 'label', 'line', 'box', 'table', 'linefill', 'polyline', 'chart.point', 'array', 'matrix', 'map']);
 
 /** Namespaces whose functions can be called as methods on a value: `a.push(x)` is `array.push(a, x)`. */
-const METHOD_NAMESPACES = ['array', 'str', 'map'] as const;
+const METHOD_NAMESPACES = ['array', 'str', 'map', 'line', 'label', 'box'] as const;
 
 function methodNamespace(v: unknown): (typeof METHOD_NAMESPACES)[number] | null {
   if (v instanceof ScriptArray) return 'array';
   if (v instanceof ScriptMap) return 'map';
+  if (v instanceof ScriptLine) return 'line';
+  if (v instanceof ScriptLabel) return 'label';
+  if (v instanceof ScriptBox) return 'box';
   if (typeof v === 'string') return 'str';
   return null;
 }
@@ -371,11 +376,14 @@ export class Compiler {
   private readonly requestKeys = new Set<string>();
   /** Variables recomputed by request.security, checked for later := once the script is compiled. */
   private readonly inlined: Array<{ info: VarInfo; span: Span }> = [];
+  /** Variables read as constants, checked for later := the same way. */
+  private readonly constUses: Array<{ info: VarInfo; span: Span }> = [];
   /** Input index by the position of its input() call, so recompiling a declaration adds no new input. */
   private readonly inputAt = new Map<number, number>();
 
   constructor() {
     this.rt = this.mainRt;
+    this.mainRt.drawings = new Drawings();
   }
 
   compile(program: Program): CompiledScript {
@@ -386,6 +394,9 @@ export class Compiler {
     }
     for (const { info, span } of this.inlined) {
       if (info.reassigned) throw new ScriptError(securityVarMessage(info.name, 'it is changed with :='), span);
+    }
+    for (const { info, span } of this.constUses) {
+      if (info.reassigned) throw new ScriptError(`'${info.name}' is used here as a constant, so it cannot be changed with := later`, span);
     }
     const layout: FrameLayout = { kinds: this.globalCtx.kinds, history: this.globalCtx.history };
     return {
@@ -1112,7 +1123,8 @@ export class Compiler {
     if (builtin && RISK_CHECKS.has(name)) this.checkRiskCall(name, builtin, e.args, e.span);
     if (builtin) return this.builtinCall(name, builtin, e.args, e.span);
     // close.myMethod(): a user method called on a built-in series.
-    if (callee.kind === 'member' && this.functions.get(callee.name)?.isMethod) {
+    // line.all.size(): a built-in method called on a built-in variable.
+    if (callee.kind === 'member' && (this.functions.get(callee.name)?.isMethod || VARIABLES.has(this.dottedName(callee.object) ?? ''))) {
       return this.methodCall(callee.object, callee.name, e.args, e.span);
     }
     throw this.unknown(name, callee.span, true);
@@ -1520,10 +1532,12 @@ export class Compiler {
         if (a === NOT_CONST || b === NOT_CONST) return NOT_CONST;
         return binaryOp(e.op)(a, b);
       }
-      case 'ident':
-        if (this.lookup(e.name)) return NOT_CONST;
+      case 'ident': {
+        const info = this.lookup(e.name);
+        if (info) return this.constVariable(info, e.span);
         if (e.name in SOURCE_SERIES) return new SourceRef(e.name);
         return CONSTANTS.has(e.name) ? CONSTANTS.get(e.name) : NOT_CONST;
+      }
       case 'member': {
         const name = this.dottedName(e);
         return name !== null && CONSTANTS.has(name) ? CONSTANTS.get(name) : NOT_CONST;
@@ -1543,6 +1557,18 @@ export class Compiler {
       }
     }
     return NOT_CONST;
+  }
+
+  /**
+   * A plain variable set once to a constant (LANG = "English") counts as that constant, so
+   * it can be an input option or default. compile() rejects a later := to it.
+   */
+  private constVariable(info: VarInfo, span: Span): unknown {
+    const inline = info.inline;
+    if (!inline || inline.index >= 0 || info.kind !== SLOT_PLAIN || info.role || info.reassigned) return NOT_CONST;
+    const v = this.inDeclarationScope(info, () => this.constEval(inline.expr));
+    if (v !== NOT_CONST) this.constUses.push({ info, span });
+    return v;
   }
 
   private requireConst(e: Expr | undefined, what: string): unknown {
@@ -1573,6 +1599,12 @@ export class Compiler {
     this.meta.overlay = overlay === true;
     this.meta.format = typeof format === 'string' ? format : null;
     this.meta.precision = typeof precision === 'number' && precision >= 0 ? Math.min(10, Math.floor(precision)) : null;
+    const drawings = this.mainRt.drawings!;
+    for (const [param, pool] of [['max_lines_count', drawings.lines], ['max_labels_count', drawings.labels], ['max_boxes_count', drawings.boxes]] as const) {
+      const e = b[params.indexOf(param)];
+      const v = e ? this.requireConst(e, param) : DEFAULT_MAX_DRAWINGS;
+      pool.max = typeof v === 'number' && v >= 1 ? Math.min(MAX_DRAWINGS, Math.floor(v)) : DEFAULT_MAX_DRAWINGS;
+    }
     if (kind === 'strategy') {
       const config = this.strategyConfig(b, params);
       this.meta.strategy = config;

@@ -437,3 +437,5 @@ fn('timestamp', ['year', 'month', 'day', 'hour', 'minute', 'second'], 3, ([y, mo
 
 // Alerts are handled elsewhere in the app; scripts may declare them without effect for now.
 fn('alertcondition', ['condition', 'title', 'message'], 1, () => undefined);
+fn('alert', ['message', 'freq'], 1, () => undefined);
+for (const f of ['all', 'once_per_bar', 'once_per_bar_close']) CONSTANTS.set(`alert.freq_${f}`, f);
