@@ -183,7 +183,8 @@ const grow = (a: ScriptArray, name: string): ScriptArray => {
   return a;
 };
 
-for (const t of ['float', 'int', 'bool', 'string', 'color']) {
+// Drawing handles (array.new_box) start out na, like strings and colors.
+for (const t of ['float', 'int', 'bool', 'string', 'color', 'line', 'label', 'box', 'table', 'linefill', 'polyline']) {
   fn(`array.new_${t}`, ['size', 'initial_value'], 0, ([size, init]) => {
     const n = checkSize(size === undefined ? 0 : Math.max(0, Math.floor(num(size))), `array.new_${t}`);
     const fill = init === undefined ? (t === 'float' || t === 'int' ? NaN : t === 'bool' ? false : null) : init;

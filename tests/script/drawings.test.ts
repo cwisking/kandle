@@ -353,3 +353,19 @@ plot(polyline.all.size() + linefill.all.size() * 10 + table.all.size() * 100 + l
     expect(calls.filter((c) => c.startsWith('fillText(')).map((c) => c.split(',')[0])).toEqual(['fillText(Key', 'fillText(Value']);
   });
 });
+
+describe('arrays of drawing objects', () => {
+  it('creates them with array.new_box and friends', () => {
+    expect(last(`var boxes = array.new_box()
+var lines = array.new_line(2)
+var labels = array.new_label(1, na)
+if barstate.islast
+    boxes.push(box.new(0, 2, 1, 1))
+    lines.set(0, line.new(0, 1, 1, 1))
+plot(boxes.size() * 100 + lines.size() * 10 + (na(lines.get(1)) and na(labels.get(0)) ? 1 : 0))`)).toBe(121);
+    expect(last(`a = array.new_table()
+b = array.new_linefill()
+c = array.new_polyline()
+plot(a.size() + b.size() + c.size())`)).toBe(0);
+  });
+});
