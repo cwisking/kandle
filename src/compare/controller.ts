@@ -4,6 +4,7 @@
  * the chart's bars and rescaled whenever the first bar on screen changes (src/compare/series.ts).
  */
 import { registerIndicator, type Chart, type IndicatorCreateTooltipDataSourceParams, type KLineData } from 'klinecharts';
+import { fitPriceRangeTo } from '../chart/priceRange';
 import { getSource } from '../data/sources';
 import type { TimeframeId } from '../data/timeframes';
 import type { RequestSeries, ResolvedRequest } from '../script/security';
@@ -74,6 +75,7 @@ let registered = false;
 function registerCompareIndicator(): void {
   if (registered) return;
   registered = true;
+  fitPriceRangeTo(COMPARE_INDICATOR);
   registerIndicator<Row, number, string>({
     name: COMPARE_INDICATOR,
     shortName: 'Compare',
