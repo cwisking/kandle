@@ -61,17 +61,9 @@ export function len(v: unknown): number {
 /** Names that exist in the original language but are not implemented here yet. */
 export const KNOWN_UNSUPPORTED_NAMESPACES = new Set([
   'request',
-  'label',
-  'line',
-  'box',
-  'table',
-  'linefill',
-  'polyline',
   'matrix',
-  'map',
   'chart',
   'log',
   'runtime',
   'ticker',
-  'alert',
 ]);

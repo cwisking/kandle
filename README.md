@@ -526,18 +526,24 @@ Requested series load through the chart's data source with the same caching and 
 <br>
 
 - Syntax: `//@version=5` and `//@version=6` headers, comments, indented blocks, line wrapping inside brackets or after an operator, `var` and `varip`, type names on declarations (`float x = na`), `=`, `:=` and `+= -= *= /= %=`, `?:`, `and`, `or`, `not`, `if` / `else if` / `else`, `switch` with or without a value, `for i = a to b by step`, `for x in array`, `for [i, x] in array`, `while`, `break`, `continue`, functions on one line or several, default and named arguments, tuples (`[a, b] = f()`), user methods (`method f(float x) =>`) and method calls such as `values.push(x)`.
+- User-defined types: `type Name` with typed fields and default values, `Name.new()` with positional or named arguments, `obj.field` and `obj.field := value` (also `+=` and nested fields), `obj.copy()`, objects in arrays and maps, and methods on them. Objects are shared by reference, like the original.
 - Series: every value has history, read with `x[n]`. `na`, `na()`, `nz()` and `fixnan()`. Variables declared with `var` keep their value from bar to bar. Each call of a function keeps its own history.
 - Data: `open`, `high`, `low`, `close`, `volume`, `hl2`, `hlc3`, `ohlc4`, `hlcc4`, `time`, `bar_index`, `last_bar_index`, `year`, `month`, `dayofmonth`, `dayofweek`, `hour`, `minute`, `barstate.*`, `syminfo.ticker`, `syminfo.mintick`, `timeframe.period`, `timeframe.change()`.
 - `ta.*`: `sma`, `ema`, `rma`, `wma`, `vwma`, `hma`, `alma`, `swma`, `rsi`, `macd`, `stoch`, `cmo`, `tsi`, `atr`, `tr`, `bb`, `bbw`, `kc`, `kcw`, `cci`, `mfi`, `obv`, `vwap` (with optional anchor and bands), `supertrend`, `sar`, `dmi`, `wpr`, `change`, `mom`, `roc`, `highest`, `lowest`, `range`, `highestbars`, `lowestbars`, `crossover`, `crossunder`, `cross`, `rising`, `falling`, `stdev`, `variance`, `dev`, `cum`, `valuewhen`, `barssince`, `pivothigh`, `pivotlow`, `linreg`, `correlation`, `percentrank`, `median`.
 - `math.*`: `abs`, `max`, `min`, `avg`, `sum`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `log`, `log10`, `exp`, `sign`, trigonometry, `pi` and `e`.
 - `input`, `input.int`, `input.float`, `input.bool`, `input.string` (with `options`), `input.source`, `input.color`, `input.price`, `input.timeframe` (a dropdown of Kandle's timeframes, or its `options`, plus Chart, which follows the chart's timeframe) and `input.symbol` (a text field that suggests symbols from the chart's data source; empty follows the chart's symbol). `input.timeframe(timeframe.period)` and `input.symbol(syminfo.tickerid)` start out following the chart.
 - `color.*` constants, `color.new`, `color.rgb`, `color.from_gradient`, and `#RRGGBB` or `#RRGGBBAA` literals.
-- `str.tostring`, `str.format`, `str.length`, `str.contains`, `str.upper`, `str.lower` and a few more. `array.*` for float, int, bool, string and color arrays.
+- `str.tostring`, `str.format`, `str.length`, `str.contains`, `str.upper`, `str.lower` and a few more. `array.*` for float, int, bool, string, color and object arrays. `map.*` (`map.new<K, V>()`, `put`, `get`, `contains`, `remove`, `keys`, `values`, `size`, `clear`, `copy`, `put_all`) and `for [key, value] in map`.
 - Other symbols and timeframes: `request.security` with `barmerge.gaps_on`, `gaps_off`, `lookahead_on` and `lookahead_off`. See [Other symbols and timeframes](#other-symbols-and-timeframes).
 - Strategies: see [Strategies and backtesting](#strategies-and-backtesting).
 - Output: `indicator()` with `title`, `shorttitle`, `overlay`, `format` and `precision`; `plot` with the line, step line, histogram, columns, circles, cross and area styles, per-bar colors, `linewidth` and `offset`; `plotshape`; `plotchar`; `hline`; `fill` between two plots or two hlines; `bgcolor`; `barcolor` (on price-chart scripts).
+- Drawing objects: `line.new`, `label.new` and `box.new` with their setters and getters (`set_xy2`, `set_text`, `set_bgcolor`, `get_price` ...), `delete`, `copy`, `line.all` / `label.all` / `box.all`, `xloc.bar_index` and `xloc.bar_time`, `yloc.*`, `extend.*`, the `line.style_*` and `label.style_*` styles, and `max_lines_count` / `max_labels_count` / `max_boxes_count` (default 50, at most 500; the oldest object is deleted when a new one goes over). Handles can be kept in variables, arrays and fields of user-defined types.
+- `chart.point` (`new`, `from_index`, `from_time`, `now`, `copy`, and the `time`, `index` and `price` fields), `polyline.new` (straight or curved, open or closed and filled, `max_polylines_count` up to 100) and `linefill.new` between two lines, with `set_color` and `get_line1` / `get_line2`.
+- Tables: `table.new` in any `position.*`, `table.cell` with text, colors, alignment, size and width / height in percent of the pane, the `table.cell_set_*` setters, `table.clear`, `table.merge_cells` and the table setters. Tables sit on top of everything else in their pane.
+- `alert()` and `alertcondition()` are accepted but do nothing yet.
+- A variable set once to a constant (`LANG = "English"`) can be used where a constant is needed, such as an input's default or options.
 
-Not supported yet: `request.*` functions other than `request.security` (such as `request.security_lower_tf` and `request.financial`), drawing objects (`label`, `line`, `box`, `table`), user-defined types and enums, `import`, `matrix` and `map`, and gradient fills. Using one of these gives a clear "not supported yet" error that points at the line.
+Not supported yet: `request.*` functions other than `request.security` (such as `request.security_lower_tf` and `request.financial`), enums, `import`, `matrix`, and gradient fills. Using one of these gives a clear "not supported yet" error that points at the line.
 
 </details>
 
@@ -716,7 +722,7 @@ Only what the tools allow: chart data, symbols, indicators, drawings, alerts, re
 
 <br>
 
-Many run with few or no changes. Drawing objects (`label`, `line`, `box`, `table`), user-defined types, `matrix`, `map` and `request.*` functions other than `request.security` are not supported yet, and give an error that points at the line. See [What is supported](#what-is-supported).
+Many run with few or no changes. `matrix` and `request.*` functions other than `request.security` are not supported yet, and give an error that points at the line. See [What is supported](#what-is-supported).
 
 </details>
 

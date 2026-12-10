@@ -56,6 +56,46 @@ export class ScriptArray {
   constructor(public items: unknown[]) {}
 }
 
+/** One field of a user-defined type. */
+export interface UdtField {
+  name: string;
+  /** Value of a field the constructor leaves out. */
+  defaultValue: unknown;
+  /** Converts assigned values to the field's type (int truncates, bool tests truthiness). */
+  coerce: ((v: unknown) => unknown) | null;
+}
+
+/** A type declared with `type Name` in a script. */
+export class UdtType {
+  readonly index = new Map<string, number>();
+
+  constructor(
+    readonly name: string,
+    readonly fields: UdtField[],
+  ) {
+    fields.forEach((f, i) => this.index.set(f.name, i));
+  }
+}
+
+/** An object of a user-defined type. Reference semantics: copies share nothing, assignments share the object. */
+export class ScriptObject {
+  constructor(
+    readonly type: UdtType,
+    readonly vals: unknown[],
+  ) {}
+}
+
+/** Maps created with map.new<K, V>(). Keeps insertion order, like the original. */
+export class ScriptMap {
+  /** Keyed by mapKey(key); holds the original key so map.keys() can return it. */
+  readonly entries = new Map<unknown, [unknown, unknown]>();
+}
+
+/** Colors are objects, so they are keyed by their hex value; everything else by itself. */
+export function mapKey(k: unknown): unknown {
+  return k instanceof Color ? `color:${k.hex()}` : k;
+}
+
 /** Several values returned at once, from `[a, b]` in a function or a built-in like ta.macd. */
 export class Tuple {
   constructor(readonly items: unknown[]) {}
@@ -93,6 +133,8 @@ export function typeName(v: unknown): string {
   if (typeof v === 'string') return 'string';
   if (v instanceof Color) return 'color';
   if (v instanceof ScriptArray) return 'array';
+  if (v instanceof ScriptMap) return 'map';
+  if (v instanceof ScriptObject) return v.type.name;
   if (v instanceof Tuple) return 'tuple';
   if (v instanceof PlotHandle) return v.kind;
   return 'value';

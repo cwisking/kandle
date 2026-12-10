@@ -5,6 +5,7 @@
 import { registerIndicator, type Chart, type IndicatorCreate, type IndicatorDrawParams, type IndicatorTooltipData, type KLineData } from 'klinecharts';
 import type { RunResult, ScriptEngine, SymbolContext } from './engine';
 import type { LineStyle, PlotOutput, ShapeOutput } from './outputs';
+import { drawDrawings } from './renderDrawings';
 
 export const SCRIPT_INDICATOR = 'KANDLE_SCRIPT';
 /** Draws a strategy's trades on the price chart when the strategy itself sits in its own pane. */
@@ -194,6 +195,11 @@ function drawScript(params: IndicatorDrawParams<Row, unknown, unknown>, engine: 
   ctx.setLineDash([]);
   for (const p of o.plots) if (p.visible) drawPlot(view, p);
   for (const s of o.shapes) drawShapes(view, engine, s, engine.meta.overlay);
+  const drawings = engine.drawings;
+  if (drawings && drawings.count > 0) {
+    const b = engine.bars;
+    drawDrawings({ ...view, time: b.time, high: b.high, low: b.low, count: n, overlay: engine.meta.overlay }, drawings);
+  }
   if (engine.meta.overlay) for (const bc of o.barColors) drawBarColors(view, engine, bc.colors, bc.offset);
   if (engine.meta.overlay) drawTrades(view, engine);
   ctx.restore();

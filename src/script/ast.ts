@@ -34,9 +34,20 @@ export interface SwitchCase {
 }
 
 export interface TypeRef {
+  /** The element type for arrays, 'map' for maps, a built-in or user-defined type name otherwise. */
   name: string;
   /** `float[]` or `array<float>`. */
   isArray: boolean;
+  /** `map<K, V>`: the key and value type names. */
+  map?: { key: string; value: string };
+}
+
+/** One field of a user-defined type. */
+export interface FieldDecl {
+  name: string;
+  type: TypeRef;
+  defaultValue: Expr | null;
+  span: Span;
 }
 
 export interface Param {
@@ -50,6 +61,9 @@ export type Stmt =
   | { kind: 'decl'; name: string; mode: 'plain' | 'var' | 'varip'; type: TypeRef | null; value: Expr; span: Span; nameSpan: Span }
   | { kind: 'tupledecl'; names: Array<{ name: string; span: Span }>; value: Expr; span: Span }
   | { kind: 'assign'; name: string; op: string; value: Expr; span: Span; nameSpan: Span }
+  /** `obj.field := value` and `obj.field += value`. */
+  | { kind: 'fieldassign'; object: Expr; field: string; op: string; value: Expr; span: Span; fieldSpan: Span }
+  | { kind: 'typedecl'; name: string; fields: FieldDecl[]; span: Span }
   | { kind: 'expr'; expr: Expr; span: Span }
   | { kind: 'func'; name: string; params: Param[]; body: Stmt[]; isMethod: boolean; span: Span }
   | { kind: 'break'; span: Span }

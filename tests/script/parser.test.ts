@@ -210,7 +210,7 @@ describe('error messages carry line:column', () => {
     expect(errorOf('x = request.security_lower_tf(syminfo.tickerid, "1", close)')).toBe("1:5 'request.security_lower_tf' is not supported yet");
     expect(errorOf('x = ta.cog(close, 10)')).toBe("1:5 'ta.cog' is not supported yet");
     expect(errorOf('strategy("s")\nstrategy.convert_to_account(1)')).toBe("2:1 'strategy.convert_to_account' is not supported yet");
-    expect(errorOf('label.new(bar_index, high, "x")')).toBe("1:1 'label.new' is not supported yet");
+    expect(errorOf('m = matrix.new<float>(2, 2)')).toBe("1:5 'matrix.new' is not supported yet");
     expect(errorOf('x = y + 1')).toBe("1:5 Unknown variable 'y'");
     expect(errorOf('import foo/bar/1')).toMatch(/'import' is not supported yet/);
   });
@@ -227,6 +227,6 @@ describe('error messages carry line:column', () => {
     expect(errorOf('g = 1\nf() =>\n    g := 2\n    g')).toBe("3:5 Cannot change the global variable 'g' inside a function");
     expect(errorOf('x = 1\nbreak')).toBe("2:1 'break' can only be used inside a loop");
     expect(errorOf('f(x) => f(x - 1)')).toMatch(/recursion is not supported/);
-    expect(errorOf('n = 5\nx = input.int(n, "len")')).toBe('2:15 An input default must be a constant value');
+    expect(errorOf('n = bar_index\nx = input.int(n, "len")')).toBe('2:15 An input default must be a constant value');
   });
 });

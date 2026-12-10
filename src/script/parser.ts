@@ -1,8 +1,7 @@
-import type { Arg, Expr, Param, Program, Stmt, SwitchCase, TypeRef } from './ast';
+import type { Arg, Expr, FieldDecl, Param, Program, Stmt, SwitchCase, TypeRef } from './ast';
 import { ScriptError, spanBetween, type Span } from './errors';
 import { tokenize, type Token } from './lexer';
 
-const TYPE_NAMES = new Set(['int', 'float', 'bool', 'color', 'string', 'label', 'line', 'box', 'table', 'linefill', 'polyline', 'array', 'matrix', 'map']);
 const QUALIFIERS = new Set(['series', 'simple', 'const']);
 const ASSIGN_OPS = new Set([':=', '+=', '-=', '*=', '/=', '%=']);
 
@@ -151,22 +150,59 @@ class Parser {
     return body;
   }
 
-  /** Lookahead: `[qualifier] type[[]] name =` or `array<type> name =`. Returns the token count of the type part, or 0. */
+  /** Token count of a dotted name such as `chart.point` starting at `offset`, or 0. */
+  private dottedLength(offset: number): number {
+    if (this.peek(offset).type !== 'ident') return 0;
+    let len = 1;
+    while (this.isOp('.', offset + len) && this.peek(offset + len + 1).type === 'ident') len += 2;
+    return len;
+  }
+
+  /** Token count of `<T>` or `<K, V>` starting at `offset` (which must be '<'), or 0. */
+  private genericLength(offset: number): number {
+    if (!this.isOp('<', offset)) return 0;
+    let len = 1;
+    for (;;) {
+      const n = this.dottedLength(offset + len);
+      if (n === 0) return 0;
+      len += n;
+      if (this.isOp(',', offset + len)) {
+        len++;
+        continue;
+      }
+      return this.isOp('>', offset + len) ? len + 1 : 0;
+    }
+  }
+
+  /**
+   * Lookahead: `[qualifier] Type[[]] name =`, `array<Type> name =` or `map<K, V> name =`, where Type
+   * may be a built-in, a dotted name like chart.point or a user-defined type. Returns the token
+   * count of the type part, or 0.
+   */
   private typePrefixLength(): number {
     let i = 0;
     while (this.peek(i).type === 'ident' && QUALIFIERS.has(this.peek(i).value)) i++;
-    const t = this.peek(i);
-    if (t.type !== 'ident' || !TYPE_NAMES.has(t.value)) return 0;
-    let len = i + 1;
+    const base = this.dottedLength(i);
+    if (base === 0) return 0;
+    let len = i + base;
     if (this.isOp('[', len) && this.isOp(']', len + 1)) len += 2;
-    else if (this.isOp('<', len) && this.peek(len + 1).type === 'ident' && this.isOp('>', len + 2)) len += 3;
+    else len += this.genericLength(len);
     if (this.peek(len).type === 'ident' && (this.isOp('=', len + 1) || this.isOp(':=', len + 1))) return len;
     return 0;
   }
 
+  private parseDottedName(context: string): string {
+    let name = this.expectIdent(context).value;
+    while (this.isOp('.') && this.peek(1).type === 'ident') {
+      this.next();
+      name += `.${this.next().value}`;
+    }
+    return name;
+  }
+
   private parseTypeRef(): TypeRef {
     while (this.isIdent() && QUALIFIERS.has(this.peek().value)) this.next();
-    const name = this.expectIdent('a type').value;
+    const name = this.parseDottedName('a type');
     if (this.isOp('[') && this.isOp(']', 1)) {
       this.next();
       this.next();
@@ -174,11 +210,71 @@ class Parser {
     }
     if (this.isOp('<')) {
       this.next();
-      const inner = this.expectIdent('a type').value;
+      const first = this.parseDottedName('a type');
+      if (this.isOp(',')) {
+        this.next();
+        const second = this.parseDottedName('a type');
+        this.expectOp('>');
+        return { name, isArray: false, map: { key: first, value: second } };
+      }
       this.expectOp('>');
-      return { name: inner, isArray: name === 'array' };
+      return { name: first, isArray: name === 'array' };
     }
     return { name, isArray: false };
+  }
+
+  /** `type Name` followed by an indented block of `[varip] Type field [= default]` lines. */
+  private parseTypeDeclaration(start: Token): Stmt {
+    const nameTok = this.expectIdent('a type name');
+    if (this.peek().type !== 'newline') this.fail(`Expected the fields of '${nameTok.value}' on the following lines`);
+    this.next();
+    if (this.peek().type !== 'indent') this.fail(`Expected the fields of '${nameTok.value}', indented, on the following lines`);
+    this.next();
+    const fields: FieldDecl[] = [];
+    while (this.peek().type !== 'dedent' && this.peek().type !== 'eof') {
+      if (this.peek().type === 'newline') {
+        this.next();
+        continue;
+      }
+      const fieldStart = this.peek();
+      if (this.isKw('varip')) this.next();
+      const type = this.parseTypeRef();
+      const f = this.expectIdent('a field name');
+      if (fields.some((x) => x.name === f.value)) this.fail(`'${f.value}' is already a field of '${nameTok.value}'`, f);
+      let defaultValue: Expr | null = null;
+      if (this.isOp('=')) {
+        this.next();
+        defaultValue = this.parseExpression();
+      }
+      fields.push({ name: f.value, type, defaultValue, span: spanBetween(fieldStart.span, f.span) });
+      this.endStatement();
+    }
+    if (this.peek().type === 'dedent') this.next();
+    if (fields.length === 0) this.fail(`'${nameTok.value}' needs at least one field`, nameTok);
+    return { kind: 'typedecl', name: nameTok.value, fields, span: spanBetween(start.span, nameTok.span) };
+  }
+
+  /** Lookahead: `a.b(.c)* op` with an assignment operator, i.e. a field assignment. */
+  private isFieldAssignment(): boolean {
+    const n = this.dottedLength(0);
+    return n >= 3 && this.peek(n).type === 'op' && ASSIGN_OPS.has(this.peek(n).value);
+  }
+
+  private parseFieldAssignment(): Stmt {
+    const first = this.next();
+    let object: Expr = { kind: 'ident', name: first.value, span: first.span };
+    let fieldTok = first;
+    for (;;) {
+      this.expectOp('.');
+      fieldTok = this.next();
+      if (!this.isOp('.')) break;
+      object = { kind: 'member', object, name: fieldTok.value, span: spanBetween(object.span, fieldTok.span) };
+    }
+    const op = this.next().value;
+    const value = this.parseValue();
+    const stmt: Stmt = { kind: 'fieldassign', object, field: fieldTok.value, op, value, span: spanBetween(first.span, value.span), fieldSpan: fieldTok.span };
+    this.endStatement();
+    return stmt;
   }
 
   private parseStatement(topLevel: boolean): Stmt {
@@ -191,11 +287,17 @@ class Parser {
     }
 
     if (t.type === 'ident') {
-      if ((t.value === 'import' || t.value === 'export') && this.peek(1).type === 'ident') {
+      if ((t.value === 'import' || t.value === 'export') && this.peek(1).type === 'ident' && !(t.value === 'export' && (this.peek(1).value === 'type' || this.peek(1).value === 'enum'))) {
         this.fail(`'${t.value}' is not supported yet`);
       }
-      if ((t.value === 'type' || t.value === 'enum') && this.peek(1).type === 'ident' && this.peek(2).type === 'newline') {
-        this.fail(`User-defined ${t.value}s are not supported yet`);
+      const exported = t.value === 'export' && this.isIdent(undefined, 1) && (this.peek(1).value === 'type' || this.peek(1).value === 'enum');
+      const head = exported ? this.peek(1) : t;
+      if ((head.value === 'type' || head.value === 'enum') && this.peek(exported ? 2 : 1).type === 'ident' && this.peek(exported ? 3 : 2).type === 'newline') {
+        if (head.value === 'enum') this.fail('User-defined enums are not supported yet', head);
+        if (!topLevel) this.fail('Types can only be declared at the top level');
+        if (exported) this.next();
+        this.next();
+        return this.parseTypeDeclaration(head);
       }
       if (t.value === 'method' && this.peek(1).type === 'ident' && this.isOp('(', 2)) {
         if (!topLevel) this.fail('Methods can only be declared at the top level');
@@ -215,6 +317,7 @@ class Parser {
         return this.parseDeclaration('plain', type, t.span);
       }
       if (this.isOp('=', 1)) return this.parseDeclaration('plain', null, t.span);
+      if (this.isFieldAssignment()) return this.parseFieldAssignment();
       if (this.peek(1).type === 'op' && ASSIGN_OPS.has(this.peek(1).value)) {
         const nameTok = this.next();
         const op = this.next().value;
@@ -276,7 +379,8 @@ class Parser {
       const start = this.peek().span;
       let type: TypeRef | null = null;
       // `float x`, `series int len`, `float[] values`
-      if (this.isIdent() && (this.peek(1).type === 'ident' || this.isOp('[', 1) || this.isOp('<', 1)) && !this.isOp('=', 1)) {
+      const dotted = this.dottedLength(0);
+      if (this.isIdent() && (this.peek(1).type === 'ident' || this.isOp('[', 1) || this.isOp('<', 1) || (dotted > 1 && this.peek(dotted).type === 'ident')) && !this.isOp('=', 1)) {
         type = this.parseTypeRef();
       }
       const p = this.expectIdent('a parameter name');
@@ -367,6 +471,7 @@ class Parser {
   /** A single statement after `=>` in a switch case: an expression or a reassignment. */
   private parseInlineStatement(): Stmt {
     const t = this.peek();
+    if (t.type === 'ident' && this.isFieldAssignment()) return this.parseFieldAssignment();
     if (t.type === 'ident' && this.peek(1).type === 'op' && ASSIGN_OPS.has(this.peek(1).value)) {
       this.next();
       const op = this.next().value;
@@ -475,10 +580,11 @@ class Parser {
         expr = { kind: 'member', object: expr, name: name.value, span: spanBetween(expr.span, name.span) };
         continue;
       }
-      if (this.isOp('<') && expr.kind === 'member' && this.peek(1).type === 'ident' && this.isOp('>', 2) && this.isOp('(', 3)) {
-        this.next();
-        const generic = this.next().value;
-        this.next();
+      const gen = expr.kind === 'member' ? this.genericLength(0) : 0;
+      if (gen > 0 && this.isOp('(', gen)) {
+        let generic = '';
+        for (let k = 1; k < gen - 1; k++) generic += this.peek(k).value === ',' ? ', ' : this.peek(k).value;
+        for (let k = 0; k < gen; k++) this.next();
         expr = this.parseCall(expr, generic);
         continue;
       }

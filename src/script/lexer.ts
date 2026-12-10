@@ -150,7 +150,14 @@ function scan(source: string): RawToken[] {
   return tokens;
 }
 
+/** `type Name` (optionally `export type Name`): a user-defined type whose fields follow, indented. */
+function isTypeHeader(lineTokens: Token[]): boolean {
+  const t = lineTokens[0]?.type === 'ident' && lineTokens[0].value === 'export' ? lineTokens.slice(1) : lineTokens;
+  return t.length === 2 && t[0].type === 'ident' && (t[0].value === 'type' || t[0].value === 'enum') && t[1].type === 'ident';
+}
+
 function expectsBlock(lineTokens: Token[]): boolean {
+  if (isTypeHeader(lineTokens)) return true;
   let depth = 0;
   for (const t of lineTokens) {
     if (t.type === 'op' && (t.value === '(' || t.value === '[')) depth++;
