@@ -1,5 +1,5 @@
 import { aggregateCandles } from './coinbase';
-import { type TimeframeId } from './timeframes';
+import { TIMEFRAME_IDS, type TimeframeId } from './timeframes';
 import { ProviderError, RateLimiter, TtlCache, missingKeyError, requestJson, type Problem } from './http';
 import { keyStore, type KeyValues } from './keys';
 import { dayStartInZone, sessionLookback } from './live';
@@ -15,8 +15,12 @@ const NEW_YORK = 'America/New_York';
 
 const RANGES: Record<TimeframeId, { multiplier: number; timespan: string }> = {
   '1m': { multiplier: 1, timespan: 'minute' },
+  '2m': { multiplier: 2, timespan: 'minute' },
+  '3m': { multiplier: 3, timespan: 'minute' },
   '5m': { multiplier: 5, timespan: 'minute' },
+  '10m': { multiplier: 10, timespan: 'minute' },
   '15m': { multiplier: 15, timespan: 'minute' },
+  '45m': { multiplier: 45, timespan: 'minute' },
   '1h': { multiplier: 1, timespan: 'hour' },
   '4h': { multiplier: 4, timespan: 'hour' },
   '1D': { multiplier: 1, timespan: 'day' },
@@ -133,7 +137,7 @@ export interface PolygonOptions {
 export class PolygonSource implements DataSource {
   readonly id = 'polygon';
   readonly name = 'Polygon';
-  readonly timeframes: readonly TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W'];
+  readonly timeframes: readonly TimeframeId[] = TIMEFRAME_IDS;
   readonly markets = ['stock', 'etf', 'forex', 'crypto', 'index'] as const;
   readonly freshness = 'end-of-day' as const;
   readonly note = 'Free plan: end-of-day data, no live updates.';

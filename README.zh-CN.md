@@ -71,7 +71,7 @@ Claude Desktop：下载 [kandle-mcp-0.11.0.mcpb](https://github.com/Kernel-Hunte
 
 - 来自 Binance、Coinbase、Bybit、OKX 和 Kraken 公开行情接口的实时加密货币 K 线，无需 API key。
 - 使用你自己的免费 key，通过 Twelve Data、Alpaca 或 Polygon 查看美股及全球股票、ETF 和外汇。key 只保存在你的浏览器中，只会发送给对应的数据提供商。
-- 周期：1m、5m、15m、1H、4H、1D、1W。向左滚动可加载更早的历史数据。
+- 周期：1m、2m、3m、5m、10m、15m、45m、1H、4H、1D、1W。交易所不提供的周期由更短的K线合成（如 10m 由 5m 合成，45m 由 15m 合成）。向左滚动可加载更早的历史数据。
 - 图表类型：蜡烛图、空心蜡烛图、美国线（OHLC）、折线图、面积图和平均 K 线（Heikin Ashi），价格坐标可选普通、对数或百分比（`Alt+C` 切换类型）。平均 K 线只改变画法，指标、脚本、回测、提醒和 AI 工具仍使用真实价格。
 - 36 个内置指标，数量不限，所有参数都可以修改：MA、EMA、布林带、VWAP、Supertrend、一目均衡表、成交量分布、MACD、RSI、KDJ、ATR、OBV、DMI/ADX 等。
 - 一目均衡表（Ichimoku）的云带会画到最新一根 K 线之后；成交量分布（Volume Profile）统计当前屏幕上的 K 线，标出成交量最大的价位（POC）和价值区域，滚动或缩放时自动更新。

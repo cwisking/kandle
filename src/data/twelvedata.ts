@@ -1,4 +1,5 @@
-import { bucketStart, type TimeframeId } from './timeframes';
+import { TIMEFRAME_IDS, bucketStart, type TimeframeId } from './timeframes';
+import { combinePage, nativeTimeframe, type NativeTimeframe } from './combine';
 import { defaultWebSocketFactory, openManagedSocket } from './socket';
 import { RateLimiter, TtlCache, missingKeyError, requestJson, type Problem } from './http';
 import { keyStore, type KeyValues } from './keys';
@@ -21,10 +22,12 @@ import type {
  * where the plan allows the symbol; otherwise the adapter polls once a minute.
  */
 
-const INTERVALS: Record<TimeframeId, string> = {
+/** Twelve Data intervals Kandle uses. 2m, 3m and 10m are built from 1min and 5min bars. */
+const INTERVALS: Partial<Record<TimeframeId, string>> = {
   '1m': '1min',
   '5m': '5min',
   '15m': '15min',
+  '45m': '45min',
   '1h': '1h',
   '4h': '4h',
   '1D': '1day',
@@ -34,8 +37,16 @@ const INTERVALS: Record<TimeframeId, string> = {
 export const TWELVEDATA_MAX_OUTPUT = 5000;
 export const TWELVEDATA_PER_MINUTE = 8;
 
+const NATIVE = Object.keys(INTERVALS) as TimeframeId[];
+
+/** The Twelve Data bars a timeframe is built from, and how many make one bar. */
+export function twelveDataNative(timeframe: TimeframeId): NativeTimeframe {
+  return nativeTimeframe(timeframe, NATIVE);
+}
+
+/** The Twelve Data interval requested for a timeframe (the shorter one it is built from, if any). */
 export function twelveDataInterval(timeframe: TimeframeId): string {
-  return INTERVALS[timeframe];
+  return INTERVALS[twelveDataNative(timeframe).native]!;
 }
 
 /** "2026-10-15 09:30:00" or "2026-10-15", already in UTC because requests ask for timezone=UTC. */
@@ -186,7 +197,7 @@ export interface TwelveDataOptions {
 export class TwelveDataSource implements DataSource {
   readonly id = 'twelvedata';
   readonly name = 'Twelve Data';
-  readonly timeframes: readonly TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W'];
+  readonly timeframes: readonly TimeframeId[] = TIMEFRAME_IDS;
   readonly markets = ['stock', 'etf', 'forex', 'crypto'] as const;
   readonly freshness = 'live' as const;
   readonly auth: SourceAuth = {
@@ -276,15 +287,17 @@ export class TwelveDataSource implements DataSource {
   }
 
   async fetchCandles(symbol: string, timeframe: TimeframeId, options: FetchCandlesOptions = {}): Promise<Candle[]> {
-    const limit = Math.max(1, Math.min(options.limit ?? 500, TWELVEDATA_MAX_OUTPUT));
+    const { native, factor } = twelveDataNative(timeframe);
+    const limit = Math.max(1, Math.min((options.limit ?? 500) * factor, TWELVEDATA_MAX_OUTPUT));
     const params = new URLSearchParams({ symbol, interval: twelveDataInterval(timeframe), outputsize: String(limit), timezone: 'UTC' });
     // end_date is inclusive and has second precision.
     if (options.before !== undefined) params.set('end_date', formatTwelveDataTime(options.before - 1000));
     const json = await this.get(`/time_series?${params.toString()}`);
-    const { candles, timeZone } = parseTwelveDataSeries(json, timeframe);
+    const { candles, timeZone } = parseTwelveDataSeries(json, native);
     this.zones.set(symbol, timeZone);
     const before = options.before;
-    return before === undefined ? candles : candles.filter((c) => c.time < before);
+    const kept = before === undefined ? candles : candles.filter((c) => c.time < before);
+    return factor > 1 ? combinePage(kept, timeframe, candles.length >= limit) : kept;
   }
 
   subscribe(symbol: string, timeframe: TimeframeId, onCandle: (candle: Candle) => void, options: SubscribeOptions = {}): () => void {

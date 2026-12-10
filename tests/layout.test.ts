@@ -97,7 +97,7 @@ describe('LayoutStore', () => {
 
 describe('sanitizeLayout', () => {
   it('fills missing or invalid fields from defaults', () => {
-    const out = sanitizeLayout({ symbol: 'SOLUSDT', timeframe: '3m', theme: 'blue', indicators: [{ name: 'MA', params: [5, 'x', null, 10] }, { params: [1] }] });
+    const out = sanitizeLayout({ symbol: 'SOLUSDT', timeframe: '7m', theme: 'blue', indicators: [{ name: 'MA', params: [5, 'x', null, 10] }, { params: [1] }] });
     expect(out.symbol).toBe('SOLUSDT');
     expect(out.timeframe).toBe(DEFAULT_LAYOUT.timeframe);
     expect(out.theme).toBe(DEFAULT_LAYOUT.theme);

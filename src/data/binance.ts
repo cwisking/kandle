@@ -1,4 +1,5 @@
-import { precisionFromIncrement, type TimeframeId } from './timeframes';
+import { TIMEFRAME_IDS, precisionFromIncrement, type TimeframeId } from './timeframes';
+import { combinePage, nativeSink, nativeTimeframe, type NativeTimeframe } from './combine';
 import { defaultWebSocketFactory, openManagedSocket } from './socket';
 import type {
   Candle,
@@ -10,8 +11,10 @@ import type {
   WebSocketFactory,
 } from './types';
 
-const INTERVALS: Record<TimeframeId, string> = {
+/** Binance intervals Kandle uses. 2m, 10m and 45m are built from 1m, 5m and 15m bars. */
+const INTERVALS: Partial<Record<TimeframeId, string>> = {
   '1m': '1m',
+  '3m': '3m',
   '5m': '5m',
   '15m': '15m',
   '1h': '1h',
@@ -19,11 +22,18 @@ const INTERVALS: Record<TimeframeId, string> = {
   '1D': '1d',
   '1W': '1w',
 };
+const NATIVE = Object.keys(INTERVALS) as TimeframeId[];
 
 export const BINANCE_MAX_LIMIT = 1000;
 
+/** The Binance bars a timeframe is built from, and how many make one bar. */
+export function binanceNative(timeframe: TimeframeId): NativeTimeframe {
+  return nativeTimeframe(timeframe, NATIVE);
+}
+
+/** The Binance interval requested for a timeframe (the shorter one it is built from, if any). */
 export function binanceInterval(timeframe: TimeframeId): string {
-  return INTERVALS[timeframe];
+  return INTERVALS[binanceNative(timeframe).native]!;
 }
 
 /** Parses one row of GET /api/v3/klines: [openTime, open, high, low, close, volume, closeTime, ...]. */
@@ -107,7 +117,7 @@ export interface BinanceOptions {
 export class BinanceSource implements DataSource {
   readonly id = 'binance';
   readonly name = 'Binance';
-  readonly timeframes: readonly TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W'];
+  readonly timeframes: readonly TimeframeId[] = TIMEFRAME_IDS;
 
   private readonly fetchFn: FetchLike;
   private readonly wsFactory: WebSocketFactory;
@@ -150,7 +160,8 @@ export class BinanceSource implements DataSource {
   }
 
   async fetchCandles(symbol: string, timeframe: TimeframeId, options: FetchCandlesOptions = {}): Promise<Candle[]> {
-    const limit = Math.max(1, Math.min(options.limit ?? 500, BINANCE_MAX_LIMIT));
+    const { factor } = binanceNative(timeframe);
+    const limit = Math.max(1, Math.min((options.limit ?? 500) * factor, BINANCE_MAX_LIMIT));
     const params = new URLSearchParams({
       symbol: symbol.toUpperCase(),
       interval: binanceInterval(timeframe),
@@ -164,9 +175,8 @@ export class BinanceSource implements DataSource {
     if (!Array.isArray(json)) throw new Error('Unexpected klines payload from Binance');
     const candles = json.map(parseBinanceKline);
     const before = options.before;
-    return candles
-      .filter((c) => before === undefined || c.time < before)
-      .sort((a, b) => a.time - b.time);
+    const sorted = candles.filter((c) => before === undefined || c.time < before).sort((a, b) => a.time - b.time);
+    return factor > 1 ? combinePage(sorted, timeframe, json.length >= limit) : sorted;
   }
 
   subscribe(
@@ -176,6 +186,7 @@ export class BinanceSource implements DataSource {
     options: SubscribeOptions = {},
   ): () => void {
     const stream = `${symbol.toLowerCase()}@kline_${binanceInterval(timeframe)}`;
+    const sink = nativeSink(timeframe, binanceNative(timeframe).factor, options.seed, onCandle);
     return openManagedSocket({
       url: `${this.wsBase}/${stream}`,
       factory: this.wsFactory,
@@ -188,7 +199,7 @@ export class BinanceSource implements DataSource {
           return;
         }
         const candle = parseBinanceStreamKline(parsed);
-        if (candle) onCandle(candle);
+        if (candle) sink([candle]);
       },
     });
   }

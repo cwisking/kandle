@@ -505,7 +505,11 @@ describe('watchlist handlers', () => {
   }
 
   it('lists rows with price, change and the basis of the change', async () => {
-    const { handlers, refresh } = withWatchlist();
+    const { handlers, refresh } = withWatchlist([
+      { source: 'binance', symbol: 'BTCUSDT' },
+      { source: 'binance', symbol: 'ETHUSDT' },
+      { source: 'binance', symbol: 'SOLUSDT' },
+    ]);
     const res = await call(handlers, 'get_watchlist');
     expect(refresh).toHaveBeenCalled();
     expect(res.panel_open).toBe(false);

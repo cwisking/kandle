@@ -141,7 +141,8 @@ describe('argument preparation', () => {
   it('normalises timeframes', () => {
     expect(normalizeTimeframe('1H')).toBe('1h');
     expect(normalizeTimeframe('1d')).toBe('1D');
-    expect(() => normalizeTimeframe('3m')).toThrow(/Unknown timeframe/);
+    expect(normalizeTimeframe('45m')).toBe('45m');
+    expect(() => normalizeTimeframe('7m')).toThrow(/Unknown timeframe/);
   });
 
   it('checks rules that span fields', () => {
