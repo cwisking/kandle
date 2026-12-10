@@ -1,4 +1,5 @@
 import { registerOverlay, type OverlayFigure } from 'klinecharts';
+import { LONG_POSITION, SHORT_POSITION, registerPositionOverlays } from './position';
 
 export interface DrawingTool {
   /** Chart engine overlay name. */
@@ -23,6 +24,8 @@ export const DRAWING_TOOLS: readonly DrawingTool[] = [
   { overlay: 'rectangle', label: 'Rectangle', shortcut: 'KeyB', icon: svg('<rect x="4" y="6" width="16" height="12" rx="1"/>') },
   { overlay: 'fibRetracement', label: 'Fibonacci retracement', shortcut: 'KeyF', icon: svg('<path d="M3 5h18M3 10h18M3 14h18M3 19h18" stroke-dasharray="2 2"/><path d="M5 19 19 5"/>') },
   { overlay: 'priceRange', label: 'Price range', shortcut: 'KeyP', icon: svg('<path d="M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4"/><path d="M4 4h16M4 20h16" opacity=".5"/>') },
+  { overlay: LONG_POSITION, label: 'Long position', icon: svg('<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 13h16"/><path d="M4 4h16v9H4z" fill="currentColor" opacity=".25" stroke="none"/><path d="M12 11V6M9.5 8.5 12 6l2.5 2.5"/>') },
+  { overlay: SHORT_POSITION, label: 'Short position', icon: svg('<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 11h16"/><path d="M4 11h16v9H4z" fill="currentColor" opacity=".25" stroke="none"/><path d="M12 13v5M9.5 15.5 12 18l2.5-2.5"/>') },
   { overlay: 'textNote', label: 'Text note', shortcut: 'KeyN', icon: svg('<path d="M6 6h12M12 6v13M9 19h6"/>') },
   { overlay: 'priceLine', label: 'Price label', icon: svg('<path d="M3 14h12"/><path d="M15 10h6v8h-6z"/>') },
 ];
@@ -61,6 +64,7 @@ let registered = false;
 export function registerCustomOverlays(): void {
   if (registered) return;
   registered = true;
+  registerPositionOverlays();
 
   registerOverlay({
     name: 'rectangle',
