@@ -9,7 +9,7 @@ const source = (name: string) => SCRIPT_INDICATORS.find((d) => d.name === name)!
 
 describe('built-in script indicators', () => {
   it('are indicators, not strategies, titled as listed', () => {
-    expect(SCRIPT_INDICATORS.map((d) => d.name)).toEqual(['Structure + Momentum', 'Zone Retest Oscillator']);
+    expect(SCRIPT_INDICATORS.map((d) => d.name)).toEqual(['Structure + Momentum', 'Zone Retest Oscillator', 'All-in-One Toolkit']);
     for (const d of SCRIPT_INDICATORS) {
       const e = compile(d.source);
       expect(e.isStrategy).toBe(false);
@@ -32,5 +32,15 @@ describe('built-in script indicators', () => {
     expect(last('wt1')).not.toBeNaN();
     expect(Math.abs(last('Ultimate RSI')!)).toBeLessThanOrEqual(60);
     expect(e.drawings!.lines.items.length).toBeGreaterThan(0);
+  });
+
+  it('All-in-One Toolkit draws signals, trades, structure, the profile and the dashboard', () => {
+    const e = run(source('All-in-One Toolkit'), makeCandles(3000, 7));
+    const texts = e.drawings!.labels.items.map((l) => l.text);
+    for (const text of ['Strong', 'B', 'S', 'BOS', 'CHoCH', 'Pattern Break']) expect(texts).toContain(text);
+    expect(texts.some((t) => t.startsWith('Exit '))).toBe(true);
+    expect(e.drawings!.boxes.items.some((b) => b.text === 'Money Flow POC')).toBe(true);
+    expect(e.drawings!.tables.items).toHaveLength(1);
+    expect(e.outputs.barColors[0].colors.some(Boolean)).toBe(true);
   });
 });

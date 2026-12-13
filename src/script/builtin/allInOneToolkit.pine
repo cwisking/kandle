@@ -1,0 +1,458 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// All-in-One Toolkit: signals, targets, market structure, trendline breaks, money flow profile, bull/bear pressure and a dashboard in one script.
+// Signal engine: ATR trailing stop in the style of "UT Bot Alerts" (QuantNomad, open source), rewritten. Everything else: TradeIQ.
+// Signal grades come from our backtest (Binance BTC / ETH / SOL, 4H, 2021 – Oct 2026, fees + slippage, 2× ATR stop):
+//   Normal = UT signal + volume ≥ 1.2× its 20-candle average + trend ribbon (EMA 13/34) agrees.   Strong = Normal + the daily trend agrees.
+// v2 (2026-11): trade exit modes. Default exit = the trailing line flips (the candle closes through the signal line). In the TradeIQ course
+//   research (BTC / ETH / SOL, 4H, 2021 – Oct 2026, fees + slippage, 2× ATR stop) this exit gave PF 2.88 (2021–24) / 2.90 (2025–26) on
+//   Strong signals; the fixed 1R / 2R / 3R targets were the weakest exit tested (PF 0.92 – 1.23). Targets stay available as an option.
+// Adapted for Kandle from "All-in-One Toolkit: Graded Signals & Money Flow [TradeIQ]", still under the MPL 2.0. Changes: a shorter title,
+//   the higher-timeframe trends are separate request.security calls, and barcolor colors the candles instead of plotcandle.
+// Non-repainting: signals, structure breaks and pattern breaks are only drawn when the candle closes. Education only, not financial advice.
+//@version=6
+indicator("All-in-One Toolkit", shorttitle = "AIO Toolkit", overlay = true, max_labels_count = 500, max_lines_count = 500, max_boxes_count = 500, max_bars_back = 1000)
+
+// ═════════════════════════════════════════ INPUTS ═════════════════════════════════════════
+G_SIG = "1 · Buy / Sell Signals"
+showSig   = input.bool(true, "Show signals", group = G_SIG)
+sigMode   = input.string("Normal + Strong", "Signals to show", ["Strong only", "Normal + Strong", "All (incl. weak)"], group = G_SIG,
+     tooltip = "Weak = no volume or against the trend filter. Normal = volume ≥ 1.2× average + trend filter agrees. Strong = Normal + the higher-timeframe trend agrees.")
+keyValue  = input.float(3.0, "Sensitivity (key value)", minval = 0.1, step = 0.5, group = G_SIG, tooltip = "Higher = fewer, bigger trend signals. 3 was the best value in our 4H test.")
+atrPeriod = input.int(10, "ATR period", minval = 1, group = G_SIG)
+volMult   = input.float(1.2, "Volume ≥ average ×", minval = 0, step = 0.1, group = G_SIG)
+trendFlt  = input.string("Ribbon", "Trend filter", ["Ribbon", "EMA 200", "Off"], group = G_SIG, tooltip = "Signals against the filter are graded weak (hidden unless 'All' is chosen). Ribbon 13/34 tested best on BTC / ETH / SOL 4H.")
+emaLen    = input.int(200, "EMA filter length", minval = 1, group = G_SIG)
+htfTf     = input.timeframe("D", "Higher timeframe", group = G_SIG)
+htfLen    = input.int(50, "Higher timeframe EMA", minval = 1, group = G_SIG)
+showLine  = input.bool(false, "Show trailing line", group = G_SIG)
+colorBars = input.bool(true, "Color candles by trend", group = G_SIG)
+
+G_RB = "1b · Trend Ribbon & Range"
+showRib   = input.bool(true, "Show trend ribbon cloud", group = G_RB)
+ribFast   = input.int(13, "Ribbon fast EMA", minval = 1, group = G_RB)
+ribSlow   = input.int(34, "Ribbon slow EMA", minval = 2, group = G_RB)
+greyMode  = input.string("Low volume or range", "Grey candles on", ["Low volume or range", "Low volume only", "Range only", "Off"], group = G_RB)
+lowVolX   = input.float(0.8, "Low volume: 5-bar avg < 50-bar avg ×", minval = 0.1, step = 0.05, group = G_RB)
+rangeX    = input.float(0.3, "Range: ribbon width < ATR ×", minval = 0, step = 0.05, group = G_RB, tooltip = "When the fast and slow EMA are this close, the market is flat: the ribbon and candles turn grey.")
+greyC     = input.color(#6b6f7a, "Grey", group = G_RB)
+
+G_TP = "2 · Trade: Stop & Exit"
+showTP    = input.bool(true, "Show trades (entry, stop, exit)", group = G_TP)
+exitMode  = input.string("Trailing line", "Exit", ["Trailing line", "Supertrend", "Targets 1R / 2R / 3R"], group = G_TP,
+     tooltip = "Trailing line (default): the trade closes when a candle closes through the trailing line (the line flips). Supertrend: closes when Supertrend (10, 3) flips. Targets: the original 1R / 2R / 3R lines. In our 4H crypto test the trailing exits beat fixed targets by far.")
+slAtr     = input.float(2.0, "Stop = ATR ×", minval = 0.1, step = 0.1, group = G_TP, tooltip = "Initial stop from the signal close: this distance is 1R.")
+tpStep    = input.float(1.0, "Target spacing (R)", minval = 0.1, step = 0.1, group = G_TP, tooltip = "Targets mode only: targets at 1×, 2× and 3× this distance in R (R = entry-to-stop distance).")
+
+G_MS = "3 · Market Structure"
+showMS    = input.bool(true, "Show BOS / CHoCH", group = G_MS)
+msMode    = input.string("All", "Breaks to show", ["All", "CHoCH only", "BOS only"], group = G_MS)
+swLen     = input.int(10, "Swing length", minval = 2, group = G_MS)
+
+G_TL = "4 · Trendlines"
+showTL    = input.bool(true, "Show auto trendlines", group = G_TL)
+tlLen     = input.int(20, "Pivot length", minval = 3, group = G_TL)
+tlMax     = input.int(300, "Max line length (bars)", minval = 20, group = G_TL)
+
+G_MF = "5 · Money Flow Profile"
+showMF    = input.bool(true, "Show money flow profile", group = G_MF)
+mfLen     = input.int(200, "Lookback (bars)", minval = 20, maxval = 900, group = G_MF)
+mfRows    = input.int(15, "Rows", minval = 5, maxval = 40, group = G_MF)
+mfWidth   = input.int(30, "Width (bars)", minval = 10, maxval = 150, group = G_MF)
+mfOff     = input.int(8, "Offset from last bar", minval = 2, maxval = 100, group = G_MF)
+showPOC   = input.bool(true, "Show POC zone", group = G_MF)
+showBB    = input.bool(true, "Show bull / bear pressure bar", group = G_MF)
+
+G_UI = "6 · Dashboard & Colors"
+showTbl   = input.bool(true, "Show dashboard", group = G_UI)
+tblPos    = input.string("Bottom Right", "Dashboard position", ["Top Right", "Bottom Right", "Bottom Left", "Top Left"], group = G_UI)
+tf1       = input.timeframe("60", "Trend TF 1", group = G_UI)
+tf2       = input.timeframe("240", "Trend TF 2", group = G_UI)
+tf3       = input.timeframe("D", "Trend TF 3", group = G_UI)
+bullC     = input.color(#00e676, "Bull", group = G_UI)
+bearC     = input.color(#ff2e55, "Bear", group = G_UI)
+accentC   = input.color(#2f6b70, "Profile", group = G_UI)
+textC     = input.color(#d1d4dc, "Text", group = G_UI)
+
+// ═════════════════════════════════════════ CORE SERIES ═════════════════════════════════════════
+bool conf = barstate.isconfirmed
+float atr14 = ta.atr(14)
+float ema = ta.ema(close, emaLen)
+float volAvg = ta.sma(volume, 20)
+[dip, dim, adxV] = ta.dmi(14, 14)
+// Kandle: request.security needs its timeframe directly, so these are four calls instead of a shared function.
+int htfDir = request.security(syminfo.tickerid, htfTf, close[1] > ta.ema(close, htfLen)[1] ? 1 : -1, lookahead = barmerge.lookahead_on)
+int t1Dir = request.security(syminfo.tickerid, tf1, close[1] > ta.ema(close, 50)[1] ? 1 : -1, lookahead = barmerge.lookahead_on)
+int t2Dir = request.security(syminfo.tickerid, tf2, close[1] > ta.ema(close, 50)[1] ? 1 : -1, lookahead = barmerge.lookahead_on)
+int t3Dir = request.security(syminfo.tickerid, tf3, close[1] > ta.ema(close, 50)[1] ? 1 : -1, lookahead = barmerge.lookahead_on)
+
+// ═════════════════════════════════════════ SIGNAL ENGINE (ATR trailing stop) ═════════════════════════════════════════
+float nLoss = keyValue * ta.atr(atrPeriod)
+var float ts = na
+float prevTs = nz(ts, 0)
+ts := close > prevTs and close[1] > prevTs ? math.max(prevTs, close - nLoss) : close < prevTs and close[1] < prevTs ? math.min(prevTs, close + nLoss) : close > prevTs ? close - nLoss : close + nLoss
+int utDir = close > ts ? 1 : -1
+bool rawBuy = not na(nLoss) and close > ts and close[1] <= prevTs
+bool rawSell = not na(nLoss) and close < ts and close[1] >= prevTs
+
+// ═════════════════════════════════════════ TREND RIBBON + RANGE ═════════════════════════════════════════
+float rStep = (ribSlow - ribFast) / 5.0
+float r0 = ta.ema(close, ribFast)
+float r1 = ta.ema(close, ribFast + int(math.round(rStep)))
+float r2 = ta.ema(close, ribFast + int(math.round(2 * rStep)))
+float r3 = ta.ema(close, ribFast + int(math.round(3 * rStep)))
+float r4 = ta.ema(close, ribFast + int(math.round(4 * rStep)))
+float r5 = ta.ema(close, ribSlow)
+int ribDir = r0 > r5 ? 1 : -1
+// symbols without volume data (some CFDs / indices): the volume parts switch themselves off instead of hiding every signal
+bool hasVol = ta.cum(nz(volume)) > 0
+float vol5 = ta.sma(volume, 5)
+float vol50 = ta.sma(volume, 50)
+bool isLowVol = hasVol and vol5 < vol50 * lowVolX
+bool isRange = math.abs(r0 - r5) < atr14 * rangeX
+bool isGrey = greyMode == "Low volume or range" ? (isLowVol or isRange) : greyMode == "Low volume only" ? isLowVol : greyMode == "Range only" ? isRange : false
+color ribC = isRange ? greyC : color.from_gradient(r0 - r5, -atr14 * 0.8, atr14 * 0.8, bearC, bullC)
+pR0 = plot(showRib ? r0 : na, "Ribbon fast", color.new(ribC, 15), 2)
+pR1 = plot(showRib ? r1 : na, "Ribbon 2", color.new(ribC, 65), 1)
+pR2 = plot(showRib ? r2 : na, "Ribbon 3", color.new(ribC, 70), 1)
+pR3 = plot(showRib ? r3 : na, "Ribbon 4", color.new(ribC, 75), 1)
+pR4 = plot(showRib ? r4 : na, "Ribbon 5", color.new(ribC, 80), 1)
+pR5 = plot(showRib ? r5 : na, "Ribbon slow", color.new(ribC, 40), 1)
+fill(pR0, pR1, color.new(ribC, 62), "Cloud 1")
+fill(pR1, pR2, color.new(ribC, 70), "Cloud 2")
+fill(pR2, pR3, color.new(ribC, 76), "Cloud 3")
+fill(pR3, pR4, color.new(ribC, 82), "Cloud 4")
+fill(pR4, pR5, color.new(ribC, 87), "Cloud 5")
+
+bool volOk = not hasVol or volume >= nz(volAvg[1]) * volMult
+int grade = 0
+if rawBuy or rawSell
+    int d = rawBuy ? 1 : -1
+    bool trendOk = trendFlt == "Ribbon" ? ribDir == d : trendFlt == "EMA 200" ? (d > 0 ? close > ema : close < ema) : true
+    bool htfOk = htfDir == d
+    grade := not volOk or not trendOk ? 0 : htfOk ? 2 : 1
+int minGrade = sigMode == "Strong only" ? 2 : sigMode == "Normal + Strong" ? 1 : 0
+bool sigBuy = conf and rawBuy and grade >= minGrade
+bool sigSell = conf and rawSell and grade >= minGrade
+bool strongBuy = sigBuy and grade == 2
+bool strongSell = sigSell and grade == 2
+
+if showSig and sigBuy
+    label.new(bar_index, low, grade == 2 ? "Strong" : grade == 1 ? "B" : "b", yloc = yloc.belowbar, style = label.style_label_up,
+         color = grade == 0 ? color.new(bullC, 55) : bullC, textcolor = color.white, size = grade == 0 ? size.tiny : size.small)
+if showSig and sigSell
+    label.new(bar_index, high, grade == 2 ? "Strong" : grade == 1 ? "S" : "s", yloc = yloc.abovebar, style = label.style_label_down,
+         color = grade == 0 ? color.new(bearC, 55) : bearC, textcolor = color.white, size = grade == 0 ? size.tiny : size.small)
+bool trailMode = exitMode == "Trailing line"
+bool tgtMode = exitMode == "Targets 1R / 2R / 3R"
+[stV, stD] = ta.supertrend(3, 10)
+int stDir = stD < 0 ? 1 : -1
+// trend candles (Kandle: barcolor, because plotcandle is not supported)
+color trendC = isGrey ? greyC : utDir > 0 ? bullC : bearC
+barcolor(colorBars ? trendC : na)
+
+// ═════════════════════════════════════════ TRADE: STOP & EXIT ═════════════════════════════════════════
+var array<line> tpLines = array.new<line>()
+var array<float> tpLv = array.new<float>()
+var array<bool> tpHit = array.new<bool>()
+var line slLine = na
+var line enLine = na
+var float slLv = na
+var float enLv = na
+var float riskV = na
+var int tDir = 0
+var bool tLive = false
+bool evTarget = false
+bool evStop = false
+bool evExit = false
+
+// the trailing line is shown while a trade is open in "Trailing line" mode (and always with "Show trailing line")
+plot(showLine or (showTP and trailMode and tLive) ? ts : na, "Trailing line", utDir > 0 ? color.new(bullC, 20) : color.new(bearC, 20), 2, plot.style_linebr)
+plot(showTP and exitMode == "Supertrend" and tLive ? stV : na, "Supertrend exit line", stDir > 0 ? color.new(bullC, 20) : color.new(bearC, 20), 2, plot.style_linebr)
+
+rLabel(float r) => (r >= 0 ? "+" : "") + str.tostring(r, "0.0") + "R"
+
+if showTP and tLive and conf
+    if tgtMode
+        bool allHit = true
+        for k = 0 to array.size(tpLines) - 1
+            if not array.get(tpHit, k)
+                float lv = array.get(tpLv, k)
+                line.set_x2(array.get(tpLines, k), bar_index)
+                if tDir > 0 ? high >= lv : low <= lv
+                    array.set(tpHit, k, true)
+                    evTarget := true
+                    label.new(bar_index, lv, "Target " + str.tostring(k + 1) + " Hit", style = label.style_label_right, color = color.new(#3a3f4b, 0), textcolor = textC, size = size.small)
+                else
+                    allHit := false
+        if not allHit
+            line.set_x2(slLine, bar_index)
+            line.set_x2(enLine, bar_index)
+            if tDir > 0 ? low <= slLv : high >= slLv
+                evStop := true
+                allHit := true
+                label.new(bar_index, slLv, "Stop", style = label.style_label_right, color = color.new(bearC, 30), textcolor = color.white, size = size.tiny)
+        if allHit
+            tLive := false
+    else
+        line.set_x2(slLine, bar_index)
+        line.set_x2(enLine, bar_index)
+        if tDir > 0 ? low <= slLv : high >= slLv
+            evStop := true
+            tLive := false
+            label.new(bar_index, slLv, "Stop " + rLabel(-1.0), style = label.style_label_right, color = color.new(bearC, 20), textcolor = color.white, size = size.small)
+        else if (trailMode ? utDir : stDir) != tDir
+            evExit := true
+            tLive := false
+            float r = (close - enLv) * tDir / riskV
+            label.new(bar_index, close, "Exit " + rLabel(r), style = tDir > 0 ? label.style_label_down : label.style_label_up, yloc = tDir > 0 ? yloc.abovebar : yloc.belowbar,
+                 color = r >= 0 ? color.new(bullC, 10) : color.new(bearC, 10), textcolor = color.white, size = size.small)
+
+// a new signal opens a trade (Targets mode: every shown signal redraws the targets, as in v1; trailing modes: one trade at a time)
+if showTP and (sigBuy or sigSell) and (tgtMode or not tLive)
+    tDir := sigBuy ? 1 : -1
+    riskV := slAtr * atr14
+    enLv := close
+    slLv := close - tDir * riskV
+    array.clear(tpLines)
+    array.clear(tpLv)
+    array.clear(tpHit)
+    if tgtMode
+        for k = 1 to 3
+            float lv = close + tDir * k * tpStep * riskV
+            array.push(tpLv, lv)
+            array.push(tpHit, false)
+            array.push(tpLines, line.new(bar_index, lv, bar_index + 1, lv, color = color.new(bullC, 10), style = line.style_dashed, width = 1))
+    slLine := line.new(bar_index, slLv, bar_index + 1, slLv, color = color.new(bearC, 10), style = line.style_dashed, width = 1)
+    enLine := line.new(bar_index, close, bar_index + 1, close, color = color.new(textC, 60), style = line.style_dotted, width = 1)
+    tLive := true
+
+// ═════════════════════════════════════════ MARKET STRUCTURE (BOS / CHoCH) ═════════════════════════════════════════
+float ph = ta.pivothigh(high, swLen, swLen)
+float pl = ta.pivotlow(low, swLen, swLen)
+var float shLv = na
+var int shBar = na
+var bool shUsed = true
+var float slwLv = na
+var int slwBar = na
+var bool slwUsed = true
+var int msDir = 0
+bool evChoch = false
+bool evBos = false
+if not na(ph)
+    shLv := ph
+    shBar := bar_index - swLen
+    shUsed := false
+if not na(pl)
+    slwLv := pl
+    slwBar := bar_index - swLen
+    slwUsed := false
+
+drawBreak(int x1, float y, int d, bool isChoch) =>
+    bool want = msMode == "All" or (msMode == "CHoCH only" and isChoch) or (msMode == "BOS only" and not isChoch)
+    if showMS and want
+        color c = d > 0 ? bullC : bearC
+        line.new(x1, y, bar_index, y, color = c, style = line.style_dashed, width = 1)
+        label.new(int(math.round((x1 + bar_index) / 2)), y, isChoch ? "CHoCH" : "BOS", style = d > 0 ? label.style_label_down : label.style_label_up,
+             color = color.new(color.black, 100), textcolor = textC, size = size.tiny)
+        label.new(x1, y, "", style = label.style_diamond, color = color.new(accentC, 0), size = size.tiny)
+
+if conf and not shUsed and close > shLv
+    bool isC = msDir == -1
+    drawBreak(shBar, shLv, 1, isC)
+    evChoch := isC
+    evBos := not isC
+    msDir := 1
+    shUsed := true
+if conf and not slwUsed and close < slwLv
+    bool isC = msDir == 1
+    drawBreak(slwBar, slwLv, -1, isC)
+    evChoch := isC
+    evBos := not isC
+    msDir := -1
+    slwUsed := true
+
+// ═════════════════════════════════════════ AUTO TRENDLINES + PATTERN BREAK ═════════════════════════════════════════
+float tph = ta.pivothigh(high, tlLen, tlLen)
+float tpl = ta.pivotlow(low, tlLen, tlLen)
+var float h1 = na
+var int h1b = na
+var float l1 = na
+var int l1b = na
+var line resL = na
+var line supL = na
+var float resX = na
+var float resY = na
+var float resM = na
+var float supX = na
+var float supY = na
+var float supM = na
+var bool resLive = false
+var bool supLive = false
+bool evBreakUp = false
+bool evBreakDn = false
+
+if not na(tph)
+    float hNew = tph
+    int bNew = bar_index - tlLen
+    if showTL and not na(h1) and hNew < h1
+        float m = (hNew - h1) / (bNew - h1b)
+        float vNow = h1 + m * (bar_index - h1b)
+        if close < vNow
+            if resLive
+                line.delete(resL)
+            resL := line.new(h1b, h1, bar_index, vNow, color = color.new(textC, 25), width = 2)
+            resX := h1b
+            resY := h1
+            resM := m
+            resLive := true
+    h1 := hNew
+    h1b := bNew
+if not na(tpl)
+    float lNew = tpl
+    int bNew = bar_index - tlLen
+    if showTL and not na(l1) and lNew > l1
+        float m = (lNew - l1) / (bNew - l1b)
+        float vNow = l1 + m * (bar_index - l1b)
+        if close > vNow
+            if supLive
+                line.delete(supL)
+            supL := line.new(l1b, l1, bar_index, vNow, color = color.new(textC, 25), width = 2)
+            supX := l1b
+            supY := l1
+            supM := m
+            supLive := true
+    l1 := lNew
+    l1b := bNew
+
+if resLive and conf
+    float v = resY + resM * (bar_index - resX)
+    line.set_xy2(resL, bar_index, v)
+    if close > v
+        evBreakUp := true
+        resLive := false
+        label.new(bar_index, v, "", style = label.style_circle, color = bullC, size = size.tiny)
+        label.new(bar_index + 2, v, "Pattern Break", style = label.style_label_left, color = color.new(#3a3f4b, 0), textcolor = textC, size = size.small)
+    else if bar_index - resX > tlMax
+        resLive := false
+if supLive and conf
+    float v = supY + supM * (bar_index - supX)
+    line.set_xy2(supL, bar_index, v)
+    if close < v
+        evBreakDn := true
+        supLive := false
+        label.new(bar_index, v, "", style = label.style_circle, color = bearC, size = size.tiny)
+        label.new(bar_index + 2, v, "Pattern Break", style = label.style_label_left, color = color.new(#3a3f4b, 0), textcolor = textC, size = size.small)
+    else if bar_index - supX > tlMax
+        supLive := false
+
+// ═════════════════════════════════════════ MONEY FLOW PROFILE + BULL / BEAR BAR ═════════════════════════════════════════
+float mfHi = ta.highest(high, mfLen)
+float mfLo = ta.lowest(low, mfLen)
+var array<box> mfBoxes = array.new<box>()
+var array<line> mfLines = array.new<line>()
+float bullPct = na
+
+if barstate.islast and (showMF or showBB) and bar_index >= mfLen
+    for bx in mfBoxes
+        box.delete(bx)
+    array.clear(mfBoxes)
+    for ln in mfLines
+        line.delete(ln)
+    array.clear(mfLines)
+    float step = (mfHi - mfLo) / mfRows
+    array<float> tot = array.new_float(mfRows, 0)
+    array<float> dlt = array.new_float(mfRows, 0)
+    array<float> mon = array.new_float(mfRows, 0)
+    float buyV = 0
+    float allV = 0
+    for i = 0 to mfLen - 1
+        float v = nz(volume[i])
+        int r = step > 0 ? math.max(0, math.min(mfRows - 1, int((hlc3[i] - mfLo) / step))) : 0
+        float sgn = close[i] > open[i] ? 1 : close[i] < open[i] ? -1 : 0
+        array.set(tot, r, array.get(tot, r) + v)
+        array.set(dlt, r, array.get(dlt, r) + sgn * v)
+        array.set(mon, r, array.get(mon, r) + v * hlc3[i])
+        allV += v
+        buyV += sgn > 0 ? v : sgn == 0 ? v / 2 : 0
+    float mx = array.max(tot)
+    int poc = array.indexof(tot, mx)
+    int x0 = bar_index + mfOff
+    if showMF and mx > 0
+        for r = 0 to mfRows - 1
+            float top = mfLo + (r + 1) * step - step * 0.06
+            float bot = mfLo + r * step + step * 0.06
+            float t = array.get(tot, r)
+            float d = array.get(dlt, r)
+            int w = math.max(1, int(math.round(mfWidth * t / mx)))
+            array.push(mfBoxes, box.new(x0, top, x0 + 7, bot, border_color = color.new(accentC, 40), bgcolor = d >= 0 ? color.new(accentC, 45) : color.new(#7b3fa0, 45),
+                 text = str.tostring(d, format.volume), text_color = d >= 0 ? bullC : bearC, text_size = size.tiny))
+            array.push(mfBoxes, box.new(x0 + 7, top, x0 + 12, bot, border_color = color.new(#5d606b, 40), bgcolor = color.new(#2a2e39, 10),
+                 text = str.tostring(100 * t / mx, "0.00") + "%", text_color = r == poc ? color.yellow : textC, text_size = size.tiny))
+            array.push(mfBoxes, box.new(x0 + 12, top, x0 + 12 + w, bot, border_color = color.new(accentC, 30), bgcolor = color.new(accentC, r == poc ? 0 : 25),
+                 text = "$" + str.tostring(array.get(mon, r), format.volume), text_color = r == poc ? color.yellow : textC, text_size = size.tiny, text_halign = text.align_left))
+        if showPOC
+            float pTop = mfLo + (poc + 1) * step
+            float pBot = mfLo + poc * step
+            array.push(mfBoxes, box.new(bar_index - mfLen + 1, pTop, x0 - 1, pBot, border_color = color.new(bearC, 50), bgcolor = color.new(bearC, 82),
+                 text = "Money Flow POC", text_color = textC, text_size = size.tiny, text_halign = text.align_right, text_valign = text.align_bottom))
+    if showBB and allV > 0
+        bullPct := 100 * buyV / allV
+        float hgt = atr14 * 0.7
+        float yT = mfLo - atr14 * 1.2
+        int xL = bar_index - mfLen + 1
+        int span = bar_index - xL
+        int xBull = xL + math.max(1, int(math.round(span * bullPct / 100)))
+        int xBear = xL + math.max(1, int(math.round(span * (100 - bullPct) / 100)))
+        array.push(mfBoxes, box.new(xL, yT, bar_index, yT - 2 * hgt, border_color = color.new(#5d606b, 60), bgcolor = color.new(#2a2e39, 30)))
+        array.push(mfBoxes, box.new(xL, yT, xBull, yT - hgt, border_color = color.new(bullC, 40), bgcolor = color.new(bullC, 45),
+             text = "Bull % : " + str.tostring(bullPct, "0.00"), text_color = textC, text_size = size.tiny, text_halign = text.align_right))
+        array.push(mfBoxes, box.new(xL, yT - hgt, xBear, yT - 2 * hgt, border_color = color.new(bearC, 40), bgcolor = color.new(bearC, 45),
+             text = "Bear % : " + str.tostring(100 - bullPct, "0.00"), text_color = textC, text_size = size.tiny, text_halign = text.align_right))
+        array.push(mfLines, line.new(xL, yT - hgt, bar_index, yT - hgt, color = color.new(textC, 70), style = line.style_dashed))
+        float delta = buyV - (allV - buyV)
+        array.push(mfBoxes, box.new(bar_index + 1, yT, bar_index + mfOff + 12, yT - 2 * hgt, border_color = color.new(accentC, 30), bgcolor = color.new(accentC, 25),
+             text = "Delta: " + str.tostring(delta, format.volume), text_color = textC, text_size = size.tiny))
+
+// ═════════════════════════════════════════ DASHBOARD ═════════════════════════════════════════
+var table tb = table.new(tblPos == "Top Right" ? position.top_right : tblPos == "Bottom Right" ? position.bottom_right : tblPos == "Bottom Left" ? position.bottom_left : position.top_left,
+     2, 10, bgcolor = color.new(#1e222d, 5), border_color = color.new(#363a45, 0), border_width = 1)
+var string lastSig = "—"
+var color lastSigC = textC
+if sigBuy
+    lastSig := strongBuy ? "Strong Buy" : "Buy"
+    lastSigC := bullC
+if sigSell
+    lastSig := strongSell ? "Strong Sell" : "Sell"
+    lastSigC := bearC
+cell(int row, string k, string v, color c) =>
+    table.cell(tb, 0, row, k, text_color = color.new(textC, 25), text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 1, row, v, text_color = c, text_size = size.small, text_halign = text.align_right)
+dirTxt(int d) => d > 0 ? "▲ Bullish" : d < 0 ? "▼ Bearish" : "—"
+dirCol(int d) => d > 0 ? bullC : d < 0 ? bearC : textC
+if showTbl and barstate.isfirst
+    table.cell(tb, 0, 0, "All-in-One Toolkit", text_color = textC, text_size = size.small)
+    table.merge_cells(tb, 0, 0, 1, 0)
+if showTbl and barstate.islast
+    cell(1, "Signal trend", dirTxt(utDir), dirCol(utDir))
+    cell(2, "Structure", dirTxt(msDir), dirCol(msDir))
+    cell(3, "Trend " + tf1, dirTxt(t1Dir), dirCol(t1Dir))
+    cell(4, "Trend " + tf2, dirTxt(t2Dir), dirCol(t2Dir))
+    cell(5, "Trend " + tf3, dirTxt(t3Dir), dirCol(t3Dir))
+    cell(6, "Market", isRange ? "Range (flat ribbon)" : isLowVol ? "Low volume" : "Trending (ADX " + str.tostring(adxV, "0") + ")", isGrey ? greyC : ribDir > 0 ? bullC : bearC)
+    float vr = nz(volume / volAvg[1])
+    cell(7, "Volume", str.tostring(vr, "0.0") + "× avg", vr >= volMult ? bullC : textC)
+    cell(8, "Last signal", lastSig, lastSigC)
+    float liveR = tLive and not na(riskV) ? (close - enLv) * tDir / riskV : na
+    cell(9, "Open trade", tLive and showTP ? (tDir > 0 ? "Long " : "Short ") + rLabel(liveR) : "—", tLive and showTP ? (liveR >= 0 ? bullC : bearC) : textC)
+
+// ═════════════════════════════════════════ ALERTS ═════════════════════════════════════════
+alertcondition(sigBuy, "Buy (any shown grade)", "AIO: Buy on {{ticker}} {{interval}} at {{close}}")
+alertcondition(sigSell, "Sell (any shown grade)", "AIO: Sell on {{ticker}} {{interval}} at {{close}}")
+alertcondition(strongBuy, "Strong Buy", "AIO: Strong Buy on {{ticker}} {{interval}} at {{close}}")
+alertcondition(strongSell, "Strong Sell", "AIO: Strong Sell on {{ticker}} {{interval}} at {{close}}")
+alertcondition(evChoch, "CHoCH", "AIO: CHoCH on {{ticker}} {{interval}}")
+alertcondition(evBos, "BOS", "AIO: BOS on {{ticker}} {{interval}}")
+alertcondition(evBreakUp or evBreakDn, "Pattern Break", "AIO: trendline break on {{ticker}} {{interval}}")
+alertcondition(evTarget, "Target Hit", "AIO: target hit on {{ticker}} {{interval}}")
+alertcondition(evStop, "Stop Hit", "AIO: stop hit on {{ticker}} {{interval}}")
+alertcondition(evExit, "Trade Exit", "AIO: exit (trailing line / Supertrend flipped) on {{ticker}} {{interval}} at {{close}}")
