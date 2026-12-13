@@ -55,7 +55,8 @@ redDot = ta.crossunder(wt1, wt2)
 deepGreen = greenDot and wt2 < -deepLevel
 deepRed = redDot and wt2 > deepLevel
 
-// Ultimate RSI (LuxAlgo)
+// Adapted from "Ultimate RSI" © LuxAlgo, licensed CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/).
+// Changes: fixed to the close with RMA and EMA smoothing, and used for the readings instead of being plotted.
 uUpper = ta.highest(close, ursiLen)
 uLower = ta.lowest(close, ursiLen)
 uRange = uUpper - uLower

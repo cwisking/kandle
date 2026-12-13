@@ -1,0 +1,246 @@
+// Zone Retest Oscillator: Market Cipher B (WaveTrend, after LazyBear) and an Ultimate RSI in one pane.
+// The Ultimate RSI is adapted from "Ultimate RSI" © LuxAlgo, licensed CC BY-NC-SA 4.0
+// (https://creativecommons.org/licenses/by-nc-sa/4.0/). Changes: fixed to the close with RMA and EMA smoothing,
+// rescaled to share the pane with WaveTrend, and used to confirm zone retests.
+// Tracks support and resistance zones through touch, bounce and retest; a confirmed
+// retest gets a touch-to-retest divergence line and a shaded bar.
+// The Ultimate RSI is drawn as (RSI - 50) x scale, so 50 sits on WaveTrend's zero line.
+
+//@version=6
+indicator("Zone Retest Oscillator", shorttitle = "ZR Osc", overlay = false, max_lines_count = 200)
+
+// ═════════════════════════ SETTINGS ═════════════════════════
+pivotLen = input.int(5, "Swing strength", minval = 2, maxval = 20, group = "Structure")
+dispMult = input.float(0.5, "Break candle size (ATR)", minval = 0.1, step = 0.1, group = "Zones")
+obSearch = input.int(10, "Bars to search for the zone candle", minval = 2, maxval = 50, group = "Zones")
+maxZones = input.int(4, "Zones kept per side", minval = 1, maxval = 10, group = "Zones")
+zoneMaxAge = input.int(500, "Zone maximum age (bars)", minval = 20, maxval = 5000, group = "Zones")
+bounceAtr = input.float(1.0, "Bounce distance (ATR)", minval = 0.1, step = 0.1, group = "Retest")
+bounceMaxBars = input.int(30, "Bars allowed from touch to bounce", minval = 3, maxval = 300, group = "Retest")
+retestMaxBars = input.int(80, "Bars allowed from touch to retest", minval = 5, maxval = 500, group = "Retest")
+confirmBars = input.int(6, "Bars to confirm a retest", minval = 1, maxval = 30, group = "Retest")
+minScore = input.int(3, "Checks needed (of 5)", minval = 1, maxval = 5, group = "Retest")
+wickRatio = input.float(2.0, "Rejection wick (x body)", minval = 0.5, step = 0.1, group = "Retest")
+n1 = input.int(10, "WaveTrend channel length", minval = 1, group = "Oscillators")
+n2 = input.int(21, "WaveTrend average length", minval = 1, group = "Oscillators")
+ursiLen = input.int(14, "Ultimate RSI length", minval = 2, group = "Oscillators")
+ursiSmooth = input.int(14, "Ultimate RSI signal length", minval = 1, group = "Oscillators")
+
+// ═════════════════════════ DISPLAY SETTINGS ═════════════════════════
+showCipher = input.bool(true, "Show Market Cipher", group = "Display")
+showUrsi = input.bool(true, "Show Ultimate RSI", group = "Display")
+showDiv = input.bool(true, "Draw touch-to-retest divergence line", group = "Display")
+obLevel1 = input.int(60, "Cipher overbought 1", group = "Levels")
+obLevel2 = input.int(53, "Cipher overbought 2", group = "Levels")
+osLevel1 = input.int(-60, "Cipher oversold 1", group = "Levels")
+osLevel2 = input.int(-53, "Cipher oversold 2", group = "Levels")
+ursiOb = input.float(80, "URSI overbought", group = "Levels")
+ursiOs = input.float(20, "URSI oversold", group = "Levels")
+ursiScale = input.float(1.2, "URSI scale onto WaveTrend", minval = 0.1, step = 0.1, group = "Levels", tooltip = "1.2 puts URSI 0 and 100 at -60 and +60.")
+bullCol = input.color(#089981, "Bullish color", group = "Style")
+bearCol = input.color(#f23645, "Bearish color", group = "Style")
+ursiCol = input.color(color.silver, "URSI color", group = "Style")
+sigCol = input.color(#ff5d00, "URSI signal color", group = "Style")
+
+atr = ta.atr(14)
+closed = barstate.isconfirmed
+
+// ═════════════════════════ OSCILLATORS ═════════════════════════
+ap = hlc3
+esa = ta.ema(ap, n1)
+dev = ta.ema(math.abs(ap - esa), n1)
+ci = dev != 0 ? (ap - esa) / (0.015 * dev) : 0.0
+wt1 = ta.ema(ci, n2)
+wt2 = ta.sma(wt1, 4)
+wtUp = ta.crossover(wt1, wt2)
+wtDown = ta.crossunder(wt1, wt2)
+
+uUpper = ta.highest(close, ursiLen)
+uLower = ta.lowest(close, ursiLen)
+uRange = uUpper - uLower
+uDiff = uUpper > uUpper[1] ? uRange : uLower < uLower[1] ? -uRange : close - close[1]
+uDen = ta.rma(math.abs(uDiff), ursiLen)
+ursi = uDen != 0 ? ta.rma(uDiff, ursiLen) / uDen * 50 + 50 : 50.0
+ursiSig = ta.ema(ursi, ursiSmooth)
+ursiUp = ta.crossover(ursi, ursiSig)
+ursiDown = ta.crossunder(ursi, ursiSig)
+
+// ═════════════════════════ STRUCTURE AND ZONES ═════════════════════════
+ph = ta.pivothigh(high, pivotLen, pivotLen)
+pl = ta.pivotlow(low, pivotLen, pivotLen)
+var float swingHigh = na
+var float swingLow = na
+var int trend = 0
+if not na(ph)
+    swingHigh := ph
+if not na(pl)
+    swingLow := pl
+bullBreak = closed and not na(swingHigh) and close > swingHigh and close[1] <= swingHigh
+bearBreak = closed and not na(swingLow) and close < swingLow and close[1] >= swingLow
+
+type Zone
+    int id
+    int dir
+    float top
+    float bottom
+    int born
+    int state = 0
+    int touchBar
+    float touchExt
+    float touchWt
+    int touchWtBar
+    int retestBar
+    float retestExt
+    float retestWt
+    int retestWtBar
+    bool dotSeen = false
+    bool ursiSeen = false
+    bool wickSeen = false
+
+var array<Zone> zones = array.new<Zone>()
+var array<int> zoneSeq = array.from(0)  // an array, so functions can count up
+
+// A new zone that overlaps a live zone on the same side widens that zone instead of adding another.
+addZone(int dir, float top, float bottom) =>
+    bool merged = false
+    for z in zones
+        if z.state != 4 and z.dir == dir and bottom <= z.top and top >= z.bottom
+            z.top := math.max(z.top, top)
+            z.bottom := math.min(z.bottom, bottom)
+            merged := true
+            break
+    if not merged
+        zoneSeq.set(0, zoneSeq.get(0) + 1)
+        zones.push(Zone.new(zoneSeq.get(0), dir, top, bottom, bar_index))
+
+if bullBreak
+    trend := 1
+    if close - open >= atr * dispMult
+        for i = 1 to obSearch
+            if close[i] < open[i]
+                addZone(1, high[i], low[i])
+                break
+if bearBreak
+    trend := -1
+    if open - close >= atr * dispMult
+        for i = 1 to obSearch
+            if close[i] > open[i]
+                addZone(-1, high[i], low[i])
+                break
+
+countSide(int dir) =>
+    int n = 0
+    for z in zones
+        if z.dir == dir
+            n += 1
+    n
+for side = -1 to 1 by 2
+    while countSide(side) > maxZones
+        for i = 0 to zones.size() - 1
+            if zones.get(i).dir == side
+                zones.remove(i)
+                break
+
+bool confirmedBull = false
+bool confirmedBear = false
+
+if closed
+    for z in zones
+        if z.state == 4
+            continue
+        bool demand = z.dir == 1
+        col = demand ? bullCol : bearCol
+        bool inZone = bar_index > z.born and (demand ? low <= z.top : high >= z.bottom)
+        bool entered = inZone and (demand ? low[1] > z.top : high[1] < z.bottom)
+        bool broken = demand ? close < z.bottom : close > z.top
+        float extreme = demand ? low : high
+        if broken
+            z.state := 4
+            continue
+        if bar_index - z.born > zoneMaxAge
+            z.state := 4
+            continue
+        if z.state == 0 and entered
+            z.state := 1
+            z.touchBar := bar_index
+            z.touchExt := extreme
+            z.touchWt := wt1
+            z.touchWtBar := bar_index
+        else if z.state == 1
+            z.touchExt := demand ? math.min(z.touchExt, low) : math.max(z.touchExt, high)
+            if demand ? wt1 < z.touchWt : wt1 > z.touchWt
+                z.touchWt := wt1
+                z.touchWtBar := bar_index
+            if bar_index - z.touchBar > bounceMaxBars
+                z.state := 0
+                continue
+            if demand ? close >= z.top + bounceAtr * atr : close <= z.bottom - bounceAtr * atr
+                z.state := 2
+        else if z.state == 2
+            if bar_index - z.touchBar > retestMaxBars
+                z.state := 4
+                continue
+            if inZone
+                z.state := 3
+                z.retestBar := bar_index
+                z.retestExt := extreme
+                z.retestWt := wt1
+                z.retestWtBar := bar_index
+                z.dotSeen := false
+                z.ursiSeen := false
+                z.wickSeen := false
+        if z.state == 3
+            z.retestExt := demand ? math.min(z.retestExt, low) : math.max(z.retestExt, high)
+            if demand ? wt1 < z.retestWt : wt1 > z.retestWt
+                z.retestWt := wt1
+                z.retestWtBar := bar_index
+            body = math.abs(close - open)
+            wick = demand ? math.min(open, close) - low : high - math.max(open, close)
+            otherWick = demand ? high - math.max(open, close) : math.min(open, close) - low
+            z.wickSeen := z.wickSeen or (wick >= wickRatio * math.max(body, syminfo.mintick) and otherWick <= wick * 0.5)
+            z.dotSeen := z.dotSeen or (demand ? wtUp and wt2 < 0 : wtDown and wt2 > 0)
+            z.ursiSeen := z.ursiSeen or (demand ? ursiUp or ursi > ursiSig : ursiDown or ursi < ursiSig)
+            bool holds = demand ? z.retestExt > z.touchExt or close > z.touchExt : z.retestExt < z.touchExt or close < z.touchExt
+            bool diverges = demand ? z.retestWt > z.touchWt : z.retestWt < z.touchWt
+            int score = (holds ? 1 : 0) + (diverges ? 1 : 0) + (z.dotSeen ? 1 : 0) + (z.ursiSeen ? 1 : 0) + (z.wickSeen ? 1 : 0)
+            bool turning = demand ? close > open : close < open
+            if score >= minScore and turning
+                if showDiv
+                    line.new(z.touchWtBar, z.touchWt, z.retestWtBar, z.retestWt, color = diverges ? col : color.gray, width = 2, style = diverges ? line.style_solid : line.style_dotted)
+                if demand
+                    confirmedBull := true
+                else
+                    confirmedBear := true
+                z.state := 4
+            else if bar_index - z.retestBar >= confirmBars
+                // Not enough checks in time: this visit becomes the touch, and a new bounce is needed.
+                z.state := 1
+                z.touchBar := z.retestBar
+                z.touchExt := z.retestExt
+                z.touchWt := z.retestWt
+                z.touchWtBar := z.retestWtBar
+
+// ═════════════════════════ PLOTS ═════════════════════════
+hline(0, "Zero", color = color.new(color.gray, 50))
+hline(obLevel1, "Cipher OB 1", color = color.new(bearCol, 30))
+hline(obLevel2, "Cipher OB 2", color = color.new(bearCol, 50), linestyle = hline.style_dashed)
+hline(osLevel1, "Cipher OS 1", color = color.new(bullCol, 30))
+hline(osLevel2, "Cipher OS 2", color = color.new(bullCol, 50), linestyle = hline.style_dashed)
+
+plot(showCipher ? wt1 : na, "wt1", color = color.new(#2196F3, 40), style = plot.style_area)
+plot(showCipher ? wt2 : na, "wt2", color = color.new(#1E3A8A, 30), style = plot.style_area)
+plot(showCipher ? wt1 - wt2 : na, "wt1 - wt2", color = color.new(color.yellow, 50), style = plot.style_area)
+plot(showCipher and (wtUp or wtDown) ? wt2 : na, "Cross", color = wtDown ? bearCol : bullCol, style = plot.style_circles, linewidth = 5)
+
+scaled(v) => (v - 50) * ursiScale
+pU = plot(showUrsi ? scaled(ursi) : na, "Ultimate RSI", color = ursi > ursiOb ? bullCol : ursi < ursiOs ? bearCol : ursiCol, linewidth = 2)
+plot(showUrsi ? scaled(ursiSig) : na, "URSI signal", color = sigCol)
+pOb = plot(showUrsi ? scaled(ursiOb) : na, "URSI overbought", color = color.new(bullCol, 50))
+pOs = plot(showUrsi ? scaled(ursiOs) : na, "URSI oversold", color = color.new(bearCol, 50))
+fill(pU, pOb, color = ursi > ursiOb ? color.new(bullCol, 70) : na, title = "URSI overbought area")
+fill(pOs, pU, color = ursi < ursiOs ? color.new(bearCol, 70) : na, title = "URSI oversold area")
+
+bgcolor(confirmedBull ? color.new(bullCol, 80) : confirmedBear ? color.new(bearCol, 80) : na, title = "Confirmed retest")
+
+alertcondition(confirmedBull, "Bullish retest confirmed", "Zone Retest Oscillator: bullish retest confirmed")
+alertcondition(confirmedBear, "Bearish retest confirmed", "Zone Retest Oscillator: bearish retest confirmed")
