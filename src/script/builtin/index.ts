@@ -1,6 +1,6 @@
 /** Indicators written in Kandle Script that the Indicators dialog lists next to the chart engine's own. */
 import structureMomentum from './structureMomentum.pine?raw';
-import exhaustionUrsi from './exhaustionUrsi.pine?raw';
+import zoneRetestOscillator from './zoneRetestOscillator.pine?raw';
 import type { PaneKind } from '../../store/layout';
 
 export interface ScriptIndicatorDef {
@@ -13,5 +13,5 @@ export interface ScriptIndicatorDef {
 
 export const SCRIPT_INDICATORS: readonly ScriptIndicatorDef[] = [
   { name: 'Structure + Momentum', label: 'BOS / CHoCH readings', pane: 'main', source: structureMomentum },
-  { name: 'Exhaustion + URSI', label: 'Reversal signals', pane: 'main', source: exhaustionUrsi },
+  { name: 'Zone Retest Oscillator', label: 'WaveTrend + Ultimate RSI', pane: 'sub', source: zoneRetestOscillator },
 ];
