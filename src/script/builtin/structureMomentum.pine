@@ -1,0 +1,350 @@
+// Structure + Momentum
+// Combines BOS / CHoCH (price structure) with Market Cipher B (WaveTrend) and the Ultimate RSI (momentum),
+// and labels what they say together on the price chart:
+//   CHoCH + divergence / deep dot / URSI cross   -> "Strong reversal"
+//   CHoCH while momentum is still going the other way -> "Possible fake-out";
+//   CHoCH that price closes back through within the lookback -> "Fake-out ✗" (confirmed)
+//   BOS with momentum keeping up                 -> "Healthy trend"
+//   BOS with a lower momentum peak or a deep opposite dot -> "Exhaustion warning"
+//   Pullback after a break: shallow dip, dot, URSI cross -> "Pullback entry"
+
+//@version=6
+indicator("Structure + Momentum", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+// ═════════════════════════ SETTINGS ═════════════════════════
+swingLen = input.int(5, "Swing strength", minval = 1, maxval = 30, group = "Structure", tooltip = "Bars on each side that confirm a swing.")
+breakOn = input.string("Close", "Break on", options = ["Close", "Wick"], group = "Structure")
+showLines = input.bool(true, "Draw the BOS / CHoCH lines", group = "Structure")
+
+lookback = input.int(12, "Bars to look back for signs", minval = 2, maxval = 50, group = "Readings", tooltip = "How recent a divergence, dot or URSI cross must be to count for a break.")
+deepLevel = input.float(53, "Deep dot level (WaveTrend)", minval = 0, group = "Readings", tooltip = "A dot counts as deep below minus this level (green) or above it (red).")
+minStrong = input.int(2, "Signs needed for a strong reversal (of 3)", minval = 1, maxval = 3, group = "Readings")
+pbMaxBars = input.int(40, "Bars after a break to look for a pullback entry", minval = 3, maxval = 200, group = "Readings")
+
+showStrong = input.bool(true, "Strong reversal", group = "Show readings")
+showFake = input.bool(true, "Possible fake-out", group = "Show readings")
+showHealthy = input.bool(true, "Healthy trend", group = "Show readings")
+showExhaust = input.bool(true, "Exhaustion warning", group = "Show readings")
+showPullback = input.bool(true, "Pullback entry", group = "Show readings")
+showMixed = input.bool(false, "Breaks with mixed signs", group = "Show readings")
+showTable = input.bool(true, "Info table", group = "Show readings")
+
+n1 = input.int(10, "WaveTrend channel length", minval = 1, group = "Oscillators")
+n2 = input.int(21, "WaveTrend average length", minval = 1, group = "Oscillators")
+ursiLen = input.int(14, "Ultimate RSI length", minval = 2, group = "Oscillators")
+ursiSmooth = input.int(14, "Ultimate RSI signal length", minval = 1, group = "Oscillators")
+
+bullCol = input.color(#089981, "Bullish color", group = "Style")
+bearCol = input.color(#F23645, "Bearish color", group = "Style")
+warnCol = input.color(#FF9800, "Warning color", group = "Style")
+labelSizeOpt = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal"], group = "Style")
+labelSize = labelSizeOpt == "Tiny" ? size.tiny : labelSizeOpt == "Normal" ? size.normal : size.small
+
+mark(bool ok) => ok ? "✓" : "✗"
+
+// ═════════════════════════ MOMENTUM ═════════════════════════
+// Market Cipher B (WaveTrend)
+ap = hlc3
+esa = ta.ema(ap, n1)
+dev = ta.ema(math.abs(ap - esa), n1)
+ci = dev != 0 ? (ap - esa) / (0.015 * dev) : 0.0
+wt1 = ta.ema(ci, n2)
+wt2 = ta.sma(wt1, 4)
+greenDot = ta.crossover(wt1, wt2)
+redDot = ta.crossunder(wt1, wt2)
+deepGreen = greenDot and wt2 < -deepLevel
+deepRed = redDot and wt2 > deepLevel
+
+// Ultimate RSI (LuxAlgo)
+uUpper = ta.highest(close, ursiLen)
+uLower = ta.lowest(close, ursiLen)
+uRange = uUpper - uLower
+uDiff = uUpper > uUpper[1] ? uRange : uLower < uLower[1] ? -uRange : close - close[1]
+uDen = ta.rma(math.abs(uDiff), ursiLen)
+ursi = uDen != 0 ? ta.rma(uDiff, ursiLen) / uDen * 50 + 50 : 50.0
+ursiSig = ta.ema(ursi, ursiSmooth)
+ursiUp = ta.crossover(ursi, ursiSig)
+ursiDown = ta.crossunder(ursi, ursiSig)
+
+recent(bool cond) => nz(ta.barssince(cond), 9999) < lookback
+deepGreenRecent = recent(deepGreen)
+deepRedRecent = recent(deepRed)
+redRecent = recent(redDot)
+greenRecent = recent(greenDot)
+ursiUpRecent = recent(ursiUp) or ursi > ursiSig
+ursiDownRecent = recent(ursiDown) or ursi < ursiSig
+ursiWasOb = recent(ursi > 80)
+ursiWasOs = recent(ursi < 20)
+ursiUpCross = recent(ursiUp)
+ursiDownCross = recent(ursiDown)
+
+// ═════════════════════════ SWINGS AND DIVERGENCE ═════════════════════════
+ph = ta.pivothigh(high, swingLen, swingLen)
+pl = ta.pivotlow(low, swingLen, swingLen)
+// WaveTrend at the swing: its extreme over the bars around the pivot.
+wtAtHigh = ta.highest(wt1, 2 * swingLen + 1)
+wtAtLow = ta.lowest(wt1, 2 * swingLen + 1)
+
+var float swingHigh = na
+var int swingHighBar = na
+var float swingLow = na
+var int swingLowBar = na
+var float lastLowP = na
+var float lastLowW = na
+var float lastHighP = na
+var float lastHighW = na
+var int bullDivBar = na
+var int bearDivBar = na
+
+if not na(pl)
+    // Bullish divergence: a lower (or equal) low in price, a higher low in WaveTrend.
+    if not na(lastLowP) and pl <= lastLowP and wtAtLow > lastLowW
+        bullDivBar := bar_index
+    lastLowP := pl
+    lastLowW := wtAtLow
+    swingLow := pl
+    swingLowBar := bar_index - swingLen
+if not na(ph)
+    // Bearish divergence: a higher (or equal) high in price, a lower high in WaveTrend.
+    if not na(lastHighP) and ph >= lastHighP and wtAtHigh < lastHighW
+        bearDivBar := bar_index
+    lastHighP := ph
+    lastHighW := wtAtHigh
+    swingHigh := ph
+    swingHighBar := bar_index - swingLen
+
+// A divergence counts for a break when it formed within the last (lookback + swing) bars.
+bullDivRecent = not na(bullDivBar) and bar_index - bullDivBar <= lookback + 2 * swingLen
+bearDivRecent = not na(bearDivBar) and bar_index - bearDivBar <= lookback + 2 * swingLen
+
+// Momentum peaks per wave: the highest WaveTrend since the last bullish break, the lowest since the last bearish one.
+var float upWaveMax = na
+var float downWaveMin = na
+upWaveMax := na(upWaveMax) ? wt1 : math.max(upWaveMax, wt1)
+downWaveMin := na(downWaveMin) ? wt1 : math.min(downWaveMin, wt1)
+var float prevBullPeak = na
+var float prevBearTrough = na
+
+// ═════════════════════════ BREAKS ═════════════════════════
+var int trend = 0
+upSrc = breakOn == "Close" ? close : high
+downSrc = breakOn == "Close" ? close : low
+bullBreak = barstate.isconfirmed and not na(swingHigh) and upSrc > swingHigh
+bearBreak = barstate.isconfirmed and not na(swingLow) and downSrc < swingLow
+
+var string lastReading = "—"
+var color lastReadingCol = color.gray
+var int lastReadingBar = na
+
+reading(string txt, color col, bool below, bool show) =>
+    if show
+        label.new(bar_index, below ? low : high, txt, style = below ? label.style_label_up : label.style_label_down, color = color.new(col, 100), textcolor = col, size = labelSize)
+
+drawBreak(int fromBar, float level, bool isChoch, bool bull) =>
+    if showLines
+        col = bull ? bullCol : bearCol
+        line.new(fromBar, level, bar_index, level, color = col, style = line.style_dashed, width = isChoch ? 2 : 1)
+        label.new(math.round((fromBar + bar_index) / 2), level, isChoch ? "CHoCH" : "BOS", style = bull ? label.style_label_down : label.style_label_up, color = color.new(col, 100), textcolor = col, size = size.tiny)
+
+// Readings fired this bar (for alerts).
+bool rStrongUp = false
+bool rStrongDown = false
+bool rFakeUp = false
+bool rFakeDown = false
+bool rHealthyUp = false
+bool rHealthyDown = false
+bool rExhaustUp = false
+bool rExhaustDown = false
+bool rPullUp = false
+bool rPullDown = false
+
+// CHoCH levels to watch for a fake-out: price closing back through them soon after.
+var float chochLevel = na
+var int chochDir = 0
+var int chochBar = na
+
+// Pullback tracking after a break.
+var int pbDir = 0
+var int pbStartBar = na
+var float pbFloor = na
+var bool pbDone = true
+
+if bullBreak
+    bool isChoch = trend == -1
+    drawBreak(swingHighBar, swingHigh, isChoch, true)
+    float wavePeak = upWaveMax
+    if isChoch
+        int signs = (bullDivRecent ? 1 : 0) + (deepGreenRecent ? 1 : 0) + (ursiUpRecent ? 1 : 0)
+        string why = "Div " + mark(bullDivRecent) + " · Dot " + mark(deepGreenRecent) + " · URSI " + mark(ursiUpRecent)
+        // Momentum not turned yet: WaveTrend still below its signal line (no green cross), or a red dot more recent than any green one.
+        bool fake = wt1 < wt2 or redRecent and not greenRecent
+        if fake
+            rFakeUp := true
+            reading("CHoCH ▲ · possible fake-out\n" + why, warnCol, true, showFake)
+            lastReading := "Possible fake-out (CHoCH ▲)"
+            lastReadingCol := warnCol
+        else if signs >= minStrong
+            rStrongUp := true
+            reading("Strong reversal ▲\n" + why, bullCol, true, showStrong)
+            lastReading := "Strong reversal ▲"
+            lastReadingCol := bullCol
+        else
+            reading("CHoCH ▲ · mixed\n" + why, color.gray, true, showMixed)
+            lastReading := "CHoCH ▲ · mixed"
+            lastReadingCol := color.gray
+    else
+        // BOS: compare this wave's WaveTrend peak with the last bullish break's.
+        bool lowerPeak = not na(prevBullPeak) and wavePeak < prevBullPeak
+        bool exhausted = lowerPeak or deepRedRecent or (ursiWasOb and ursiDownCross)
+        bool healthy = not exhausted and wt1 > 0 and ursi > ursiSig
+        string why = "Peak " + (lowerPeak ? "lower" : "higher") + " · Red dot " + mark(deepRedRecent) + " · URSI " + (ursi > ursiSig ? "above" : "below") + " signal"
+        if exhausted
+            rExhaustUp := true
+            reading("BOS ▲ · exhaustion warning\n" + why, warnCol, false, showExhaust)
+            lastReading := "Exhaustion warning (BOS ▲)"
+            lastReadingCol := warnCol
+        else if healthy
+            rHealthyUp := true
+            reading("BOS ▲ · healthy trend", bullCol, true, showHealthy)
+            lastReading := "Healthy trend ▲"
+            lastReadingCol := bullCol
+        else
+            reading("BOS ▲ · mixed\n" + why, color.gray, true, showMixed)
+            lastReading := "BOS ▲ · mixed"
+            lastReadingCol := color.gray
+    prevBullPeak := wavePeak
+    upWaveMax := wt1
+    lastReadingBar := bar_index
+    if isChoch
+        chochLevel := swingHigh
+        chochDir := 1
+        chochBar := bar_index
+    else
+        chochDir := 0
+    trend := 1
+    swingHigh := na
+    // Arm the pullback watch: the dip must stay above the WaveTrend low before the break.
+    pbDir := 1
+    pbStartBar := bar_index
+    pbFloor := downWaveMin
+    pbDone := false
+
+if bearBreak
+    bool isChoch = trend == 1
+    drawBreak(swingLowBar, swingLow, isChoch, false)
+    float waveTrough = downWaveMin
+    if isChoch
+        int signs = (bearDivRecent ? 1 : 0) + (deepRedRecent ? 1 : 0) + (ursiDownRecent ? 1 : 0)
+        string why = "Div " + mark(bearDivRecent) + " · Dot " + mark(deepRedRecent) + " · URSI " + mark(ursiDownRecent)
+        bool fake = wt1 > wt2 or greenRecent and not redRecent
+        if fake
+            rFakeDown := true
+            reading("CHoCH ▼ · possible fake-out\n" + why, warnCol, false, showFake)
+            lastReading := "Possible fake-out (CHoCH ▼)"
+            lastReadingCol := warnCol
+        else if signs >= minStrong
+            rStrongDown := true
+            reading("Strong reversal ▼\n" + why, bearCol, false, showStrong)
+            lastReading := "Strong reversal ▼"
+            lastReadingCol := bearCol
+        else
+            reading("CHoCH ▼ · mixed\n" + why, color.gray, false, showMixed)
+            lastReading := "CHoCH ▼ · mixed"
+            lastReadingCol := color.gray
+    else
+        bool higherTrough = not na(prevBearTrough) and waveTrough > prevBearTrough
+        bool exhausted = higherTrough or deepGreenRecent or (ursiWasOs and ursiUpCross)
+        bool healthy = not exhausted and wt1 < 0 and ursi < ursiSig
+        string why = "Trough " + (higherTrough ? "higher" : "lower") + " · Green dot " + mark(deepGreenRecent) + " · URSI " + (ursi < ursiSig ? "below" : "above") + " signal"
+        if exhausted
+            rExhaustDown := true
+            reading("BOS ▼ · exhaustion warning\n" + why, warnCol, true, showExhaust)
+            lastReading := "Exhaustion warning (BOS ▼)"
+            lastReadingCol := warnCol
+        else if healthy
+            rHealthyDown := true
+            reading("BOS ▼ · healthy trend", bearCol, false, showHealthy)
+            lastReading := "Healthy trend ▼"
+            lastReadingCol := bearCol
+        else
+            reading("BOS ▼ · mixed\n" + why, color.gray, false, showMixed)
+            lastReading := "BOS ▼ · mixed"
+            lastReadingCol := color.gray
+    prevBearTrough := waveTrough
+    downWaveMin := wt1
+    lastReadingBar := bar_index
+    if isChoch
+        chochLevel := swingLow
+        chochDir := -1
+        chochBar := bar_index
+    else
+        chochDir := 0
+    trend := -1
+    swingLow := na
+    pbDir := -1
+    pbStartBar := bar_index
+    pbFloor := upWaveMax
+    pbDone := false
+
+// ═════════════════════════ CONFIRMED FAKE-OUT ═════════════════════════
+bool rFakeConfirmed = false
+if barstate.isconfirmed and chochDir != 0 and not bullBreak and not bearBreak
+    if bar_index - chochBar > lookback
+        chochDir := 0
+    else if chochDir == 1 ? close < chochLevel : close > chochLevel
+        rFakeConfirmed := true
+        reading("Fake-out ✗ (CHoCH " + (chochDir == 1 ? "▲" : "▼") + " failed)", warnCol, chochDir == -1, showFake)
+        lastReading := "Fake-out ✗ (CHoCH " + (chochDir == 1 ? "▲" : "▼") + " failed)"
+        lastReadingCol := warnCol
+        lastReadingBar := bar_index
+        chochDir := 0
+        // The pullback watch for that break is off.
+        pbDone := true
+
+// ═════════════════════════ PULLBACK ENTRY ═════════════════════════
+// After a break: WaveTrend dips but holds above its pre-break low (below its pre-break high for shorts),
+// then a dot in the break's direction with the URSI back on the right side of its signal.
+if barstate.isconfirmed and not pbDone and not na(pbStartBar) and not bullBreak and not bearBreak
+    int since = bar_index - pbStartBar
+    if since > pbMaxBars or pbDir != trend
+        pbDone := true
+    else if since >= 2
+        if pbDir == 1 and greenDot and wt2 > pbFloor and ursiUpRecent and wt2 < wt2[since]
+            rPullUp := true
+            pbDone := true
+            reading("Pullback entry ▲", bullCol, true, showPullback)
+            lastReading := "Pullback entry ▲"
+            lastReadingCol := bullCol
+            lastReadingBar := bar_index
+        else if pbDir == -1 and redDot and wt2 < pbFloor and ursiDownRecent and wt2 > wt2[since]
+            rPullDown := true
+            pbDone := true
+            reading("Pullback entry ▼", bearCol, false, showPullback)
+            lastReading := "Pullback entry ▼"
+            lastReadingCol := bearCol
+            lastReadingBar := bar_index
+
+// ═════════════════════════ TABLE ═════════════════════════
+var table tb = table.new(position.top_right, 2, 6, bgcolor = color.new(#0B0E14, 10), frame_color = color.new(#2A2E39, 0), frame_width = 1, border_color = color.new(#2A2E39, 40), border_width = 1)
+cell(int r, string k, string v, color c) =>
+    tb.cell(0, r, k, text_color = color.new(#B2B5BE, 0), text_size = size.small, text_halign = text.align_left)
+    tb.cell(1, r, v, text_color = c, text_size = size.small, text_halign = text.align_right)
+
+if barstate.islast and showTable
+    tb.cell(0, 0, "STRUCTURE + MOMENTUM", text_color = color.white, bgcolor = color.new(#2A2E39, 0), text_size = size.small, text_halign = text.align_left)
+    tb.cell(1, 0, syminfo.ticker, text_color = color.white, bgcolor = color.new(#2A2E39, 0), text_size = size.small, text_halign = text.align_right)
+    cell(1, "Structure", trend == 1 ? "Bullish ▲" : trend == -1 ? "Bearish ▼" : "—", trend == 1 ? bullCol : trend == -1 ? bearCol : color.gray)
+    cell(2, "Last reading", lastReading + (na(lastReadingBar) ? "" : " · " + str.tostring(bar_index - lastReadingBar) + " bars ago"), lastReadingCol)
+    cell(3, "WaveTrend", str.tostring(math.round(wt1, 1)) + (wt1 > wt1[1] ? " rising" : " falling") + (wt1 > 0 ? " · above 0" : " · below 0"), wt1 > wt1[1] ? bullCol : bearCol)
+    cell(4, "Ultimate RSI", str.tostring(math.round(ursi, 1)) + (ursi > ursiSig ? " · above signal" : " · below signal") + (ursi > 80 ? " · overbought" : ursi < 20 ? " · oversold" : ""), ursi > ursiSig ? bullCol : bearCol)
+    cell(5, "Divergence", bullDivRecent ? "Bullish (recent)" : bearDivRecent ? "Bearish (recent)" : "None recent", bullDivRecent ? bullCol : bearDivRecent ? bearCol : color.gray)
+
+// ═════════════════════════ ALERTS ═════════════════════════
+alertcondition(rStrongUp, "Strong reversal up", "CHoCH up with momentum confirmation")
+alertcondition(rStrongDown, "Strong reversal down", "CHoCH down with momentum confirmation")
+alertcondition(rFakeUp or rFakeDown, "Possible fake-out", "CHoCH against momentum")
+alertcondition(rFakeConfirmed, "Fake-out confirmed", "Price closed back through a fresh CHoCH level")
+alertcondition(rExhaustUp or rExhaustDown, "Exhaustion warning", "BOS with fading momentum")
+alertcondition(rHealthyUp or rHealthyDown, "Healthy trend", "BOS with momentum keeping up")
+alertcondition(rPullUp, "Pullback entry up", "Pullback after a bullish break, momentum turning up")
+alertcondition(rPullDown, "Pullback entry down", "Pullback after a bearish break, momentum turning down")
