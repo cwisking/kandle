@@ -1,5 +1,8 @@
-// Zone Retest Oscillator: Market Cipher B (WaveTrend, after LazyBear) and Ultimate RSI (© LuxAlgo,
-// CC BY-NC-SA 4.0) in one pane. Tracks support and resistance zones through touch, bounce and retest; a confirmed
+// Zone Retest Oscillator: Market Cipher B (WaveTrend, after LazyBear) and an Ultimate RSI in one pane.
+// The Ultimate RSI is adapted from "Ultimate RSI" © LuxAlgo, licensed CC BY-NC-SA 4.0
+// (https://creativecommons.org/licenses/by-nc-sa/4.0/). Changes: fixed to the close with RMA and EMA smoothing,
+// rescaled to share the pane with WaveTrend, and used to confirm zone retests.
+// Tracks support and resistance zones through touch, bounce and retest; a confirmed
 // retest gets a touch-to-retest divergence line and a shaded bar.
 // The Ultimate RSI is drawn as (RSI - 50) x scale, so 50 sits on WaveTrend's zero line.
 
