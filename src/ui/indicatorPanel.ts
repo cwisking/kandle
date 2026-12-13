@@ -1,6 +1,7 @@
 import { h, ICONS } from './dom';
 import { createModal } from './modal';
 import { INDICATORS, getIndicatorDef, paramLabel } from '../chart/indicators';
+import { SCRIPT_INDICATORS, type ScriptIndicatorDef } from '../script/builtin';
 import type { PaneKind } from '../store/layout';
 
 export interface ActiveIndicator {
@@ -13,6 +14,8 @@ export interface ActiveIndicator {
 export interface IndicatorPanelOptions {
   list: () => ActiveIndicator[];
   add: (name: string) => void;
+  /** Adds one of the built-in indicators written in Kandle Script. */
+  addScript: (def: ScriptIndicatorDef) => void;
   remove: (id: string) => void;
   update: (id: string, params: number[]) => void;
   /** Extra rows for the "On chart" list (scripts). Gets a callback that re-renders the list. */
@@ -48,7 +51,11 @@ export function createIndicatorPanel(options: IndicatorPanelOptions) {
 
   const renderCatalog = () => {
     const q = filter.value.trim().toLowerCase();
-    const defs = INDICATORS.filter((d) => !q || d.name.toLowerCase().includes(q) || d.label.toLowerCase().includes(q));
+    const matches = (d: { name: string; label: string }) => !q || d.name.toLowerCase().includes(q) || d.label.toLowerCase().includes(q);
+    const defs = [
+      ...INDICATORS.filter(matches).map((d) => ({ name: d.name, label: d.label, pane: d.pane, script: false, add: () => options.add(d.name) })),
+      ...SCRIPT_INDICATORS.filter(matches).map((d) => ({ name: d.name, label: d.label, pane: d.pane, script: true, add: () => options.addScript(d) })),
+    ];
     const group = (pane: PaneKind, title: string) => {
       const items = defs.filter((d) => d.pane === pane);
       if (items.length === 0) return null;
@@ -60,10 +67,10 @@ export function createIndicatorPanel(options: IndicatorPanelOptions) {
           h(
             'button',
             {
-              class: 'catalog-item',
+              class: d.script ? 'catalog-item catalog-item-script' : 'catalog-item',
               title: `Add ${d.label}`,
               onclick: () => {
-                options.add(d.name);
+                d.add();
                 renderActive();
               },
             },

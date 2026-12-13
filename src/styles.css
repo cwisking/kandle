@@ -726,6 +726,11 @@ button:disabled {
   text-align: left;
 }
 
+/* Script indicators have full names instead of short codes. */
+.catalog-item-script {
+  grid-template-columns: auto 1fr auto;
+}
+
 .catalog-item:hover {
   background: var(--hover);
 }

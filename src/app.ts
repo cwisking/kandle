@@ -136,6 +136,10 @@ export class App {
     this.indicatorPanel = createIndicatorPanel({
       list: () => this.indicators,
       add: (name) => this.addIndicator(name),
+      addScript: (def) => {
+        const res = this.scripts?.add(def.source);
+        if (res && !res.ok) this.toast(`${def.name}: ${res.error}`, 'error');
+      },
       remove: (id) => this.removeIndicator(id),
       update: (id, params) => this.updateIndicator(id, params),
       extraActive: (rerender) =>
